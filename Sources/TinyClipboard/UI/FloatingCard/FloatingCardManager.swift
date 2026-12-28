@@ -25,6 +25,7 @@ public final class FloatingCardManager {
     private var orbPanel: FloatingOrbPanel?
     private var orbViewModel: FloatingOrbViewModel?
     private var savedOrbOrigin: NSPoint?
+    private var clickThroughMonitorTimer: Timer?
     public private(set) var isCollapsedToOrb: Bool = false
     public private(set) var areCardsTemporarilyHidden: Bool = false
 
@@ -35,7 +36,7 @@ public final class FloatingCardManager {
     public var onCountChanged: ((Int) -> Void)?
 
     public var hasClickThroughCards: Bool {
-        entries.values.contains { $0.panel.ignoresMouseEvents }
+        entries.values.contains { $0.viewModel.isClickThrough }
     }
 
     public var openCount: Int { entries.count }
@@ -175,18 +176,76 @@ public final class FloatingCardManager {
 
     public func toggleClickThrough(id: UUID) {
         guard let entry = entries[id] else { return }
-        let next = !entry.panel.ignoresMouseEvents
-        entry.panel.ignoresMouseEvents = next
+        let next = !entry.viewModel.isClickThrough
         entry.viewModel.isClickThrough = next
+        entry.viewModel.isOptionOverrideActive = false
+        entry.panel.ignoresMouseEvents = next
+        syncClickThroughMonitor()
         onCountChanged?(entries.count)
     }
 
     public func disableClickThroughForAll() {
         for entry in entries.values {
-            entry.panel.ignoresMouseEvents = false
             entry.viewModel.isClickThrough = false
+            entry.viewModel.isOptionOverrideActive = false
+            entry.panel.ignoresMouseEvents = false
         }
+        syncClickThroughMonitor()
         onCountChanged?(entries.count)
+    }
+
+    /// Runs a lightweight cursor/modifier monitor ONLY while at least one card is in
+    /// click-through mode so the top-right [unlock] [×] buttons remain clickable and
+    /// holding ⌥ over a card temporarily unlocks it for dragging/resizing/closing.
+    private func syncClickThroughMonitor() {
+        if hasClickThroughCards {
+            guard clickThroughMonitorTimer == nil else { return }
+            let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateClickThroughHitRegions()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            clickThroughMonitorTimer = timer
+        } else {
+            clickThroughMonitorTimer?.invalidate()
+            clickThroughMonitorTimer = nil
+        }
+    }
+
+    private func updateClickThroughHitRegions() {
+        guard hasClickThroughCards else {
+            syncClickThroughMonitor()
+            return
+        }
+        // Keep current interactivity untouched while a mouse button is held down so
+        // dragging/clicking never drops mid-gesture if the user releases ⌥ slightly early.
+        guard NSEvent.pressedMouseButtons == 0 else { return }
+
+        let mouse = NSEvent.mouseLocation
+        let optionHeld = NSEvent.modifierFlags.contains(.option)
+
+        for entry in entries.values where entry.viewModel.isClickThrough {
+            guard entry.panel.isVisible else { continue }
+            let frame = entry.panel.frame
+            // Matches the contiguous [cursorarrow.slash] [xmark] controls in FloatingCardView.titleBar
+            let controlsHitRect = NSRect(
+                x: frame.maxX - 68,
+                y: frame.maxY - 30,
+                width: 68,
+                height: 30
+            )
+            let isOverCard = frame.contains(mouse)
+            let isOptionOverride = optionHeld && isOverCard
+            let shouldInteract = controlsHitRect.contains(mouse) || isOptionOverride
+
+            if entry.panel.ignoresMouseEvents == shouldInteract {
+                entry.panel.ignoresMouseEvents = !shouldInteract
+            }
+            if entry.viewModel.isOptionOverrideActive != isOptionOverride {
+                entry.viewModel.isOptionOverrideActive = isOptionOverride
+            }
+        }
     }
 
     public func adjustOpacity(id: UUID, delta: CGFloat) {
@@ -505,6 +564,7 @@ public final class FloatingCardManager {
         } else {
             orbViewModel?.count = entries.count
         }
+        syncClickThroughMonitor()
         onCountChanged?(entries.count)
     }
 
@@ -520,6 +580,7 @@ public final class FloatingCardManager {
         for panel in panels {
             panel.orderOut(nil)
         }
+        syncClickThroughMonitor()
         onCountChanged?(0)
     }
 

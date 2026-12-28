@@ -27,6 +27,28 @@ public final class AnnotationSessionState: ObservableObject {
     @Published public private(set) var canRedo: Bool = false
     @Published public var nextStepNumber: Int = 1
     @Published public var hoveredToolbarKey: String? = nil
+    @Published public var hoveredTooltipText: String? = nil
+    @Published public var hoveredTooltipMidX: CGFloat? = nil
+    var toolbarItemMidX: [String: CGFloat] = [:]
+
+    public func setHovered(_ key: String, tooltip: String?) {
+        hoveredToolbarKey = key
+        if let tooltip, !tooltip.isEmpty {
+            hoveredTooltipText = tooltip
+            hoveredTooltipMidX = toolbarItemMidX[key]
+        } else {
+            hoveredTooltipText = nil
+            hoveredTooltipMidX = nil
+        }
+    }
+
+    public func clearHovered(_ key: String) {
+        if hoveredToolbarKey == key {
+            hoveredToolbarKey = nil
+            hoveredTooltipText = nil
+            hoveredTooltipMidX = nil
+        }
+    }
 
     private var undoStack: [[AnnotationItem]] = []
     private var redoStack: [[AnnotationItem]] = []
@@ -326,11 +348,63 @@ public struct AnnotationToolbarView: View {
                 styleBar
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
-            Spacer(minLength: 0)
+            // Reserve a fixed-height slot below the bar so instant hover tooltips
+            // render directly inside the overlay window (above .screenSaver level)
+            // with zero layout shift.
+            Color.clear
+                .frame(height: 26)
+                .allowsHitTesting(false)
+        }
+        .coordinateSpace(name: "annotationToolbarRoot")
+        .onPreferenceChange(ToolbarItemMidXPreferenceKey.self) { frames in
+            state.toolbarItemMidX.merge(frames, uniquingKeysWith: { _, new in new })
+            if let key = state.hoveredToolbarKey, let midX = state.toolbarItemMidX[key] {
+                state.hoveredTooltipMidX = midX
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if let text = state.hoveredTooltipText, !text.isEmpty {
+                tooltipOverlay(text: text)
+            }
         }
         .animation(.easeOut(duration: 0.12), value: shouldShowStyleBar)
         .animation(.easeOut(duration: 0.12), value: state.showBackgroundPanel)
         .animation(.easeOut(duration: 0.12), value: state.tool)
+        .animation(.easeOut(duration: 0.08), value: state.hoveredTooltipText)
+    }
+
+    private func tooltipOverlay(text: String) -> some View {
+        GeometryReader { proxy in
+            let barW = max(1, proxy.size.width)
+            let textW = (text as NSString).size(withAttributes: [
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium)
+            ]).width
+            let pillW = ceil(textW) + 20
+            let safeHalfW = min(pillW / 2, barW / 2)
+            let rawX = state.hoveredTooltipMidX ?? (barW / 2)
+            let clampedX = max(safeHalfW, min(barW - safeHalfW, rawX))
+
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color(red: 0.06, green: 0.07, blue: 0.09).opacity(0.92))
+                )
+                .overlay(
+                    Capsule(style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.35), radius: 6, x: 0, y: 2)
+                .position(x: clampedX, y: 13)
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+        }
+        .frame(height: 26)
+        .allowsHitTesting(false)
     }
 
     private var shouldShowStyleBar: Bool {
@@ -503,13 +577,20 @@ public struct AnnotationToolbarView: View {
                 HStack(spacing: 2) {
                     ForEach(AnnotationLineWidth.allCases) { width in
                         let selected = state.lineWidth == width
+                        let lwTip: String = {
+                            switch width {
+                            case .thin: return t("shot.style.thin")
+                            case .medium: return t("shot.style.medium")
+                            case .thick: return t("shot.style.thick")
+                            }
+                        }()
                         ToolbarSelectableTile(
                             state: state,
                             hoverKey: "lw_\(width.rawValue)",
                             size: CGSize(width: 24, height: 24),
                             cornerRadius: 6,
                             isSelected: selected,
-                            help: nil
+                            help: lwTip
                         ) {
                             state.applyLineWidthToSelectionIfNeeded(width)
                         } content: {
@@ -566,13 +647,15 @@ public struct AnnotationToolbarView: View {
                 HStack(spacing: 3) {
                     ForEach(MosaicStyle.allCases) { style in
                         let active = state.mosaicStyle == style
+                        let mKey = "mosaic_\(style.rawValue)"
+                        let mLabel = t("shot.style.\(style.rawValue)")
                         Button {
                             state.applyMosaicStyleToSelectionIfNeeded(style)
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: style.symbolName)
                                     .font(.system(size: 10.5, weight: .medium))
-                                Text(t("shot.style.\(style.rawValue)"))
+                                Text(mLabel)
                                     .font(.system(size: 11, weight: active ? .semibold : .regular))
                                     .lineLimit(1)
                             }
@@ -581,18 +664,26 @@ public struct AnnotationToolbarView: View {
                             .frame(height: 24)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(active ? Color.accentColor : Color.white.opacity(0.08))
+                                    .fill(active ? Color.accentColor : (state.hoveredToolbarKey == mKey ? Color.white.opacity(0.14) : Color.white.opacity(0.08)))
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .reportToolbarMidX(key: mKey)
+                        .onHover { hovering in
+                            if hovering {
+                                state.setHovered(mKey, tooltip: mLabel)
+                            } else {
+                                state.clearHovered(mKey)
+                            }
+                        }
                     }
                 }
             }
 
             if state.tool == .text {
                 HStack(spacing: 3) {
-                    ToolbarSelectableTile(state: state, hoverKey: "font_minus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: nil) {
+                    ToolbarSelectableTile(state: state, hoverKey: "font_minus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: t("shot.text.smaller")) {
                         state.fontSize = max(12, state.fontSize - 2)
                     } content: {
                         Text("A-").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
@@ -601,7 +692,7 @@ public struct AnnotationToolbarView: View {
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
                         .frame(minWidth: 22)
-                    ToolbarSelectableTile(state: state, hoverKey: "font_plus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: nil) {
+                    ToolbarSelectableTile(state: state, hoverKey: "font_plus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: t("shot.text.larger")) {
                         state.fontSize = min(48, state.fontSize + 2)
                     } content: {
                         Text("A+").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
@@ -638,7 +729,7 @@ public struct AnnotationToolbarView: View {
                     Text(t("shot.step.next_label"))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.68))
-                    ToolbarSelectableTile(state: state, hoverKey: "step_minus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: nil) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_minus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: t("shot.step.dec")) {
                         state.nextStepNumber = max(1, state.nextStepNumber - 1)
                     } content: {
                         Image(systemName: "minus").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.86))
@@ -647,7 +738,7 @@ public struct AnnotationToolbarView: View {
                         .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(minWidth: 18)
-                    ToolbarSelectableTile(state: state, hoverKey: "step_plus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: nil) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_plus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: t("shot.step.inc")) {
                         state.nextStepNumber = min(99, state.nextStepNumber + 1)
                     } content: {
                         Image(systemName: "plus").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.86))
@@ -687,6 +778,7 @@ public struct AnnotationToolbarView: View {
                 smallDivider
                 HStack(spacing: 3) {
                     ForEach(state.presets.prefix(3)) { preset in
+                        let pKey = "preset_\(preset.id.uuidString)"
                         Button {
                             state.applyPreset(preset)
                         } label: {
@@ -697,6 +789,14 @@ public struct AnnotationToolbarView: View {
                                 .padding(3)
                         }
                         .buttonStyle(.plain)
+                        .reportToolbarMidX(key: pKey)
+                        .onHover { hovering in
+                            if hovering {
+                                state.setHovered(pKey, tooltip: preset.name)
+                            } else {
+                                state.clearHovered(pKey)
+                            }
+                        }
                         .help(preset.name)
                         .contextMenu {
                             Button(t("action.delete"), role: .destructive) {
@@ -729,6 +829,7 @@ public struct AnnotationToolbarView: View {
             HStack(spacing: 3) {
                 ForEach(BackgroundPreset.allCases) { preset in
                     let active = state.backgroundSettings.preset == preset
+                    let bgKey = "bg_\(preset.rawValue)"
                     Button {
                         state.backgroundSettings.preset = preset
                     } label: {
@@ -741,6 +842,14 @@ public struct AnnotationToolbarView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .reportToolbarMidX(key: bgKey)
+                    .onHover { hovering in
+                        if hovering {
+                            state.setHovered(bgKey, tooltip: preset.rawValue.capitalized)
+                        } else {
+                            state.clearHovered(bgKey)
+                        }
+                    }
                     .help(preset.rawValue)
                 }
             }
@@ -946,6 +1055,26 @@ public struct AnnotationToolbarView: View {
 
 // MARK: - Crisp Native Glass & Full-Hit-Box Hover Controls (no @State macros for CLT compatibility)
 
+private struct ToolbarItemMidXPreferenceKey: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private extension View {
+    func reportToolbarMidX(key: String) -> some View {
+        background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: ToolbarItemMidXPreferenceKey.self,
+                    value: [key: proxy.frame(in: .named("annotationToolbarRoot")).midX]
+                )
+            }
+        )
+    }
+}
+
 private struct ToolbarVisualEffectView: NSViewRepresentable {
     let material: NSVisualEffectView.Material
     let blendingMode: NSVisualEffectView.BlendingMode
@@ -1010,11 +1139,12 @@ private struct ToolbarHoverIconButton: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .reportToolbarMidX(key: hoverKey)
         .onHover { hovering in
             if hovering {
-                state.hoveredToolbarKey = hoverKey
-            } else if state.hoveredToolbarKey == hoverKey {
-                state.hoveredToolbarKey = nil
+                state.setHovered(hoverKey, tooltip: help)
+            } else {
+                state.clearHovered(hoverKey)
             }
         }
         .help(help)
@@ -1067,11 +1197,12 @@ private struct ToolbarSelectableTile<Content: View>: View {
                 .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         }
         .buttonStyle(.plain)
+        .reportToolbarMidX(key: hoverKey)
         .onHover { hovering in
             if hovering {
-                state.hoveredToolbarKey = hoverKey
-            } else if state.hoveredToolbarKey == hoverKey {
-                state.hoveredToolbarKey = nil
+                state.setHovered(hoverKey, tooltip: help)
+            } else {
+                state.clearHovered(hoverKey)
             }
         }
 
@@ -1119,9 +1250,9 @@ private struct ToolbarColorSwatchButton: View {
         .buttonStyle(.plain)
         .onHover { hovering in
             if hovering {
-                state.hoveredToolbarKey = hoverKey
-            } else if state.hoveredToolbarKey == hoverKey {
-                state.hoveredToolbarKey = nil
+                state.setHovered(hoverKey, tooltip: nil)
+            } else {
+                state.clearHovered(hoverKey)
             }
         }
     }
@@ -1165,11 +1296,12 @@ private struct ToolbarPrimaryButton: View {
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
+        .reportToolbarMidX(key: hoverKey)
         .onHover { hovering in
             if hovering {
-                state.hoveredToolbarKey = hoverKey
-            } else if state.hoveredToolbarKey == hoverKey {
-                state.hoveredToolbarKey = nil
+                state.setHovered(hoverKey, tooltip: help)
+            } else {
+                state.clearHovered(hoverKey)
             }
         }
         .help(help)

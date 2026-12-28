@@ -53,7 +53,7 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
 
         let canvasSize = computeLogicalCanvasSize(for: image, visibleFrame: visibleFrame, scale: scale)
 
-        let toolbarReserveH: CGFloat = 128
+        let toolbarReserveH: CGFloat = 140
         let winW = max(760, min(visibleFrame.width - 60, canvasSize.width + 120))
         let winH = max(420, min(visibleFrame.height - 50, canvasSize.height + toolbarReserveH + 80))
 
@@ -182,13 +182,13 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
             }
         )
 
-        let toolbarHost = NSHostingView(rootView: toolbar.padding(.horizontal, 14).padding(.vertical, 8))
+        let toolbarHost = NSHostingView(rootView: toolbar.padding(.horizontal, 14).padding(.vertical, 6))
         toolbarHost.wantsLayer = true
         toolbarHost.layer?.contentsScale = scale
         let fitted = toolbarHost.fittingSize
         let barW = max(760, fitted.width).rounded(.up)
-        let barH = max(112, fitted.height + 10).rounded(.up)
-        toolbarHost.frame = CGRect(x: ((winW - barW) / 2).rounded(), y: 8, width: barW, height: barH)
+        let barH = max(128, fitted.height + 4).rounded(.up)
+        toolbarHost.frame = CGRect(x: ((winW - barW) / 2).rounded(), y: 4, width: barW, height: barH)
         toolbarHost.autoresizingMask = [.minXMargin, .maxXMargin, .maxYMargin]
         container.addSubview(toolbarHost)
 

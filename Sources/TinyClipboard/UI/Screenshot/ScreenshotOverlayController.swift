@@ -1254,7 +1254,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         host.layer?.contentsScale = window?.backingScaleFactor ?? snapshot.screen.backingScaleFactor
         let fitted = host.fittingSize
         let desiredW: CGFloat = max(720, fitted.width).rounded(.up)
-        let desiredH: CGFloat = max(112, fitted.height + 18).rounded(.up)
+        let desiredH: CGFloat = max(136, fitted.height + 6).rounded(.up)
         var tx = (sel.maxX - desiredW + 14).rounded()
         tx = max(0, min((bounds.width - desiredW).rounded(), tx))
         var ty = (sel.maxY - 2).rounded()

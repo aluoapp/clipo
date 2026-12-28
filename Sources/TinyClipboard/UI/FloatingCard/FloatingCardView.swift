@@ -16,6 +16,7 @@ final class FloatingCardViewModel: ObservableObject {
     @Published var imageFailed: Bool = false
     @Published var opacityHUDValue: Int?
     @Published var isClickThrough: Bool = false
+    @Published var isOptionOverrideActive: Bool = false
 
     let item: ClipboardItem
     let imageStore: ImageStore
@@ -306,6 +307,11 @@ struct FloatingCardView: View {
         if viewModel.isPulsing || viewModel.isDragging {
             return Color.accentColor.opacity(0.88)
         }
+        if viewModel.isClickThrough {
+            return viewModel.isOptionOverrideActive
+                ? Color.accentColor.opacity(0.92)
+                : Color.orange.opacity(0.86)
+        }
         if viewModel.isBodyHovered {
             if let swatch {
                 let rgb = swatch.borderRGB
@@ -348,12 +354,20 @@ struct FloatingCardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(borderStrokeColor, lineWidth: viewModel.isPulsing || viewModel.isDragging ? 2 : 1.1)
+                .strokeBorder(
+                    borderStrokeColor,
+                    style: StrokeStyle(
+                        lineWidth: viewModel.isPulsing || viewModel.isDragging || viewModel.isClickThrough ? 2 : 1.1,
+                        dash: (viewModel.isClickThrough && !viewModel.isOptionOverrideActive) ? [5, 3] : []
+                    )
+                )
         )
         .opacity(viewModel.isDragging ? 0.72 : 1.0)
         .animation(.easeOut(duration: 0.14), value: viewModel.isDragging)
         .animation(.easeOut(duration: 0.14), value: viewModel.isBodyHovered)
         .animation(.easeOut(duration: 0.18), value: viewModel.isPulsing)
+        .animation(.easeOut(duration: 0.12), value: viewModel.isClickThrough)
+        .animation(.easeOut(duration: 0.12), value: viewModel.isOptionOverrideActive)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -364,12 +378,25 @@ struct FloatingCardView: View {
             ZStack(alignment: .leading) {
                 WindowDragHeaderView()
                 HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(headerForegroundSwiftUI.opacity(0.65))
-                    Image(systemName: item.type.symbolName)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(headerForegroundSwiftUI.opacity(0.90))
+                    if viewModel.isClickThrough {
+                        Text(L10n.string("card.click_through_badge", language: lang))
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(viewModel.isOptionOverrideActive ? Color.accentColor : Color.orange)
+                            )
+                            .fixedSize()
+                    } else {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(headerForegroundSwiftUI.opacity(0.65))
+                        Image(systemName: item.type.symbolName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(headerForegroundSwiftUI.opacity(0.90))
+                    }
                     Text(headerTitle)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(headerForegroundSwiftUI)
@@ -383,87 +410,113 @@ struct FloatingCardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .help(L10n.string("float.drag_to_move", language: lang))
 
-            HStack(spacing: 1) {
-                if swatch != nil {
+            if viewModel.isClickThrough {
+                // Keep unlock + close buttons contiguous in the top-right corner so
+                // FloatingCardManager can keep this exact region clickable even while
+                // the rest of the pinned screenshot passes mouse events straight through.
+                HStack(spacing: 2) {
                     FirstClickIconButton(
-                        symbolName: "paintpalette",
+                        symbolName: "cursorarrow.slash",
+                        tintColor: .systemOrange,
+                        hoverFillColor: NSColor.systemOrange.withAlphaComponent(0.22),
+                        toolTip: L10n.string("card.click_through_off", language: lang),
+                        onClick: onToggleClickThrough
+                    )
+                    .frame(width: 28, height: 22)
+
+                    FirstClickIconButton(
+                        symbolName: "xmark",
+                        tintColor: headerForegroundNS,
+                        hoverFillColor: NSColor.systemRed.withAlphaComponent(0.22),
+                        toolTip: L10n.string("float.close", language: lang),
+                        onClick: onClose
+                    )
+                    .frame(width: 26, height: 22)
+                }
+                .padding(.trailing, 5)
+            } else {
+                HStack(spacing: 1) {
+                    if swatch != nil {
+                        FirstClickIconButton(
+                            symbolName: "paintpalette",
+                            tintColor: headerForegroundNS,
+                            hoverFillColor: headerButtonHoverNS,
+                            toolTip: L10n.string("float.cycle_color", language: lang),
+                            onClick: onCycleColor
+                        )
+                        .frame(width: 21, height: 22)
+                    }
+
+                    FirstClickIconButton(
+                        symbolName: "arrow.up.left.and.arrow.down.right",
                         tintColor: headerForegroundNS,
                         hoverFillColor: headerButtonHoverNS,
-                        toolTip: L10n.string("float.cycle_color", language: lang),
-                        onClick: onCycleColor
+                        toolTip: L10n.string("float.cycle_size", language: lang),
+                        onClick: onCycleSize
                     )
                     .frame(width: 21, height: 22)
-                }
 
-                FirstClickIconButton(
-                    symbolName: "arrow.up.left.and.arrow.down.right",
-                    tintColor: headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string("float.cycle_size", language: lang),
-                    onClick: onCycleSize
-                )
-                .frame(width: 21, height: 22)
-
-                FirstClickIconButton(
-                    symbolName: "rectangle.3.group",
-                    tintColor: headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string("float.menu.uniform_all", language: lang),
-                    onClick: onUniformAllToThisSize
-                )
-                .frame(width: 20, height: 22)
-
-                if item.type == .image, let onExtractOCR {
                     FirstClickIconButton(
-                        symbolName: "text.viewfinder",
+                        symbolName: "rectangle.3.group",
                         tintColor: headerForegroundNS,
                         hoverFillColor: headerButtonHoverNS,
-                        toolTip: L10n.string("card.ocr", language: lang),
-                        onClick: onExtractOCR
+                        toolTip: L10n.string("float.menu.uniform_all", language: lang),
+                        onClick: onUniformAllToThisSize
+                    )
+                    .frame(width: 20, height: 22)
+
+                    if item.type == .image, let onExtractOCR {
+                        FirstClickIconButton(
+                            symbolName: "text.viewfinder",
+                            tintColor: headerForegroundNS,
+                            hoverFillColor: headerButtonHoverNS,
+                            toolTip: L10n.string("card.ocr", language: lang),
+                            onClick: onExtractOCR
+                        )
+                        .frame(width: 20, height: 22)
+                    }
+
+                    FirstClickIconButton(
+                        symbolName: "cursorarrow.and.square.on.square.dashed",
+                        tintColor: headerForegroundNS,
+                        hoverFillColor: headerButtonHoverNS,
+                        toolTip: L10n.string("card.click_through_on", language: lang),
+                        onClick: onToggleClickThrough
+                    )
+                    .frame(width: 20, height: 22)
+
+                    FirstClickIconButton(
+                        symbolName: "minus",
+                        tintColor: headerForegroundNS,
+                        hoverFillColor: headerButtonHoverNS,
+                        toolTip: L10n.string("float.minimize_orb", language: lang),
+                        onClick: onMinimizeAllToOrb
+                    )
+                    .frame(width: 20, height: 22)
+
+                    FirstClickIconButton(
+                        symbolName: viewModel.didJustCopy ? "checkmark" : "doc.on.doc",
+                        tintColor: viewModel.didJustCopy ? .systemGreen : headerForegroundNS,
+                        hoverFillColor: headerButtonHoverNS,
+                        toolTip: L10n.string("preview.copy_only", language: lang),
+                        onClick: {
+                            onCopy()
+                            viewModel.flashCopiedFeedback()
+                        }
+                    )
+                    .frame(width: 20, height: 22)
+
+                    FirstClickIconButton(
+                        symbolName: "xmark",
+                        tintColor: headerForegroundNS,
+                        hoverFillColor: headerButtonHoverNS,
+                        toolTip: L10n.string("float.close", language: lang),
+                        onClick: onClose
                     )
                     .frame(width: 20, height: 22)
                 }
-
-                FirstClickIconButton(
-                    symbolName: viewModel.isClickThrough ? "cursorarrow.slash" : "cursorarrow.and.square.on.square.dashed",
-                    tintColor: viewModel.isClickThrough ? .systemOrange : headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string(viewModel.isClickThrough ? "card.click_through_off" : "card.click_through_on", language: lang),
-                    onClick: onToggleClickThrough
-                )
-                .frame(width: 20, height: 22)
-
-                FirstClickIconButton(
-                    symbolName: "minus",
-                    tintColor: headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string("float.minimize_orb", language: lang),
-                    onClick: onMinimizeAllToOrb
-                )
-                .frame(width: 20, height: 22)
-
-                FirstClickIconButton(
-                    symbolName: viewModel.didJustCopy ? "checkmark" : "doc.on.doc",
-                    tintColor: viewModel.didJustCopy ? .systemGreen : headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string("preview.copy_only", language: lang),
-                    onClick: {
-                        onCopy()
-                        viewModel.flashCopiedFeedback()
-                    }
-                )
-                .frame(width: 20, height: 22)
-
-                FirstClickIconButton(
-                    symbolName: "xmark",
-                    tintColor: headerForegroundNS,
-                    hoverFillColor: headerButtonHoverNS,
-                    toolTip: L10n.string("float.close", language: lang),
-                    onClick: onClose
-                )
-                .frame(width: 20, height: 22)
+                .padding(.trailing, 5)
             }
-            .padding(.trailing, 5)
         }
         .frame(height: 30)
         .background(
@@ -686,7 +739,16 @@ struct FloatingCardView: View {
 
     private var bottomHintBar: some View {
         HStack(spacing: 5) {
-            if viewModel.didJustCopy {
+            if viewModel.isClickThrough {
+                Image(systemName: "cursorarrow.slash")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(viewModel.isOptionOverrideActive ? Color.accentColor : Color.orange)
+                Text(L10n.string("card.click_through_hint", language: lang))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(viewModel.isOptionOverrideActive ? Color.accentColor : Color.orange)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            } else if viewModel.didJustCopy {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 10))
                     .foregroundStyle(.green)
