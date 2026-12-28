@@ -169,7 +169,7 @@ private struct QuickAccessCardView: View {
                         vm.copiedFlash = false
                     }
                 }
-                qaIcon("pencil.and.outline", help: L10n.string("action.annotate", language: lang), action: onEdit)
+                qaIcon("pencil", help: L10n.string("action.annotate", language: lang), action: onEdit)
                 qaIcon("pin", help: L10n.string("shot.action.pin", language: lang), action: onPin)
                 qaIcon("text.viewfinder", help: L10n.string("action.ocr", language: lang), action: onOCR)
                 qaIcon("square.and.arrow.down", help: L10n.string("shot.action.save", language: lang), action: onSave)

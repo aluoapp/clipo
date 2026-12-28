@@ -4,8 +4,8 @@
   <h1>Clipo</h1>
 
   <p>
-    <strong>An ultra-lightweight, native macOS clipboard history manager built purely in Swift.</strong><br />
-    Zero bloat, zero third-party dependencies, microsecond search, and Raycast-grade keyboard ergonomics.
+    <strong>An ultra-lightweight, pure native Swift macOS clipboard manager &amp; pro screenshot/annotation suite.</strong><br />
+    Zero third-party dependencies, microsecond fuzzy search, clean window &amp; scrolling capture, procedural background frames, offline OCR, and LAN phone sync.
   </p>
 
   <p>
@@ -18,9 +18,10 @@
   <p>
     <img src="https://img.shields.io/badge/macOS-13.0%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
     <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+" />
-    <img src="https://img.shields.io/badge/App%20Size-~4%20MB-2ea44f?style=flat-square" alt="App Size ~4 MB" />
+    <img src="https://img.shields.io/badge/App%20Size-~8.7%20MB-2ea44f?style=flat-square" alt="App Size ~8.7 MB" />
     <img src="https://img.shields.io/badge/Dependencies-0-007ACC?style=flat-square" alt="Zero Dependencies" />
-    <img src="https://img.shields.io/badge/Languages-EN%20%7C%20简%20%7C%20繁%20%7C%20日本語-6f42c1?style=flat-square" alt="4 Languages" />
+    <img src="https://img.shields.io/badge/Tests-33%20passed-success?style=flat-square" alt="33 Tests Passed" />
+    <img src="https://img.shields.io/badge/i18n-EN%20%7C%20简%20%7C%20繁%20%7C%20日本語-6f42c1?style=flat-square" alt="4 Languages" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
   </p>
 </div>
@@ -30,75 +31,88 @@
 ## Screenshots
 
 <p align="center">
-  <img src="docs/assets/screenshot-light.png" width="760" alt="Clipo Light Mode — Split Panel & Color Swatch Preview" />
+  <img src="docs/assets/screenshot-light.png" width="760" alt="Clipo Light Mode — 780×620 split view with tags and hex color preview" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-dark-actions.png" width="760" alt="Clipo Dark Mode — ⌘K Quick Actions & JSON Formatting" />
+  <img src="docs/assets/screenshot-dark-actions.png" width="760" alt="Clipo Dark Mode — ⌘K Quick Actions with JSON formatting, transforms, translation, and paste queue" />
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshot-settings.png" width="560" alt="Clipo Preferences — Hotkey Presets, Paste Behavior & 4 Languages" />
+  <img src="docs/assets/screenshot-annotation-editor.png" width="760" alt="Clipo Annotation Editor — Procedural gradient background, Spotlight, Curved Arrow, SecureBlur, Capsule & Code Box Text, Step Badges, and Emoji" />
 </p>
 
----
+<p align="center">
+  <img src="docs/assets/screenshot-quick-access.png" width="760" alt="Clipo Floating Cards & Quick Access Overlay — Stacked desktop notes, drag-out preview card, desktop icon hider, offline OCR, and LAN sync" />
+</p>
 
-## Why Clipo?
-
-If you love Raycast's Clipboard History but don't want a massive multi-hundred-megabyte launcher running in the background just to remember what you copied, **Clipo** is built for you.
-
-Clipo does **one thing** and does it at native Apple Silicon speed: silently capture your clipboard history, stay invisible in the menu bar (`0.0%` idle CPU), pop up without stealing focus from your active text field, and paste back in milliseconds.
+<p align="center">
+  <img src="docs/assets/screenshot-settings.png" width="580" alt="Clipo Preferences — Hotkeys, Screenshots, Floating Cards, Phone Sync, Storage, and Privacy" />
+</p>
 
 ---
 
 ## Performance Benchmarks
 
-Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
+Measured on Apple Silicon (`Release` build, 1,000 history items):
 
-| Metric | Result | Notes |
+| Metric | Measured Result | Implementation |
 | :--- | :---: | :--- |
-| **App Bundle Size** | **~4.0 MB** | Pure Swift + SwiftUI + AppKit + system SQLite, **0 external dependencies** |
-| **1,000-Item Search Latency** | **0.005 ms** (5 µs) | Zero-copy ARM64 SIMD `memchr` + lightweight sort keys (**48× faster than SQLite**) |
-| **Narrowed Typing Latency** | **44.7 µs** | Incremental query narrowing scans only prior matches per keystroke |
-| **Live Copy Ingestion** | **0.003 ms** (3 µs) | Off-main hardware `ImageIO` transcoding + O(1) in-memory live upsert |
-| **Idle CPU Usage** | **0.0%** | Adaptive pasteboard polling (`0.2s` active burst → `0.5s` low-power idle) |
-| **Image Preview & Resize** | **~0 ms / 120Hz** | 960px `ImageIO` downsampling + frame-coalesced LRU + single-draw-call GPU checkerboard |
+| **Bundle Size** | **~8.7 MB** | 100% native Swift + SwiftUI + AppKit + SQLite + Apple frameworks (**0 external deps**) |
+| **1,000-item Fuzzy Search** | **0.005 ms** (5 µs) | Zero-copy ARM64 SIMD `memchr` + precomputed sort keys (**up to 48× faster than SQLite**) |
+| **Incremental Typing Latency** | **44.7 µs** | Progressive result-set narrowing |
+| **Live Capture Ingest** | **0.003 ms** | Background hardware `ImageIO` transcoding (`< 0.3 ms` main thread) + O(1) RAM push |
+| **Idle CPU** | **0.0%** | Adaptive clipboard polling (`0.2s` active → `0.5s` idle) |
+| **Retina Scrolling Stitch** | **~13 ms / frame** | Direct grayscale `96 × H` downsampling + `< 1 ms` direct-to-thumbnail preview |
 
 ---
 
-## Key Features
+## Core Features
 
-- **Non-Activating Raycast-Style Panel (`740 × 470`)**
-  - Opens over any window — including full-screen apps and Spaces — **without stealing focus** from your active input box.
-  - Luminous Light & Dark frosted glass themes, clean scrollbar-free split view, and `Equatable` row rendering.
-- **Instant Multi-Modal Search**
-  - Sub-millisecond fuzzy search with live keyword highlighting.
-  - **`@app` source filtering**: type `@chrome`, `@wechat`, or `@xcode swift` to scope by source app.
-  - **Built-in Chinese Pinyin & initials search**: search Chinese entries without switching input methods (e.g. type `lsjtb` or `jiantieban` to find `历史剪贴板`).
-- **Multi-Type Clipboard Support**
-  - **Text & Code**: smart monospace code cards, character & line counters.
-  - **Hex Colors**: automatic color swatch preview (`#38BDF8`, `#RRGGBBAA`) with one-click **RGB / HSL** copy.
-  - **Web Links**: domain preview, open in browser (`⌘O`), and **Strip Tracking Params** (`utm_*`, `fbclid`, `spm`, `vd_source`, etc.).
-  - **Images**: PNG/TIFF capture with deduplication, transparent checkerboard preview, full compatibility across WeChat / Chrome / Electron / Slack / Notion (`public.png` + `public.file-url` + lazy `public.tiff`), and Save As PNG (`⌘S`).
-  - **Files**: multi-file copy support, reveal in Finder (`⌘O`), or copy raw paths.
-- **Always-On-Top Floating Desktop Cards, Color Palettes & Floating Orb (`⌘T`)**
-  - Pop out **one or multiple** clipboard entries (text, links, hex colors, screenshots, or files) as free-floating sticky cards that stay **above all apps & full-screen Spaces**.
-  - **5 Curated Titlebar Color Palettes**: choose between *Muted Morandi*, *Executive Business*, *Campus Vivid*, *Campus Soft Pastel*, and *Minimal Native* in **Preferences → Floating Cards** — each new card auto-cycles distinct colors, or click the palette icon on any card to switch individually.
-  - **Free Resize & Glued Vertical Snap-Stack**: drag the bottom-right corner grip to resize freely, cycle `S / M / L` presets in 1 click, or hit the **Uniform & Snap-Stack** icon to unify all open cards to the same size and magnet-snap them tightly into one aligned vertical column.
-  - **Collapsible Floating Orb (`−`)**: collapse all open floating cards into a single draggable **glass swallow orb** with a live card-count badge; click the orb anytime to smoothly restore every card back to its exact position.
-  - **Universal Cross-App Drag-and-Drop**: drag the card body directly into WeChat, Chrome, Safari, Electron/VS Code/Antigravity, Slack, Notion, Figma, Terminal, or Finder without stealing focus (includes `AXDropVerifier` Drop-to-Paste recovery for custom Electron chat boxes that swallow `text/plain` drops) — or double-click any card to paste immediately.
-- **`⌘K` Quick Actions & `⌘Z` Undo Delete**
-  - Press `⌘K` on any item for instant actions: **Pretty-Print JSON**, **Trim to Single Line**, **UPPERCASE / lowercase**, **Clean URL**, **Copy Without Closing (`⇧⌘C`)**, **Save Image (`⌘S`)**.
-  - Accidentally deleted an entry or screenshot? Press **`⌘Z`** to immediately restore it (including image files).
-- **Privacy First — 100% Local**
-  - Automatically ignores `Concealed`, `Transient`, and `AutoGenerated` clipboard markers (1Password, Bitwarden, Keychain, KeePassXC, etc.).
-  - Customizable ignored-apps blacklist in Preferences.
-  - Zero telemetry, zero network calls; everything stays locally in `~/Library/Application Support/Clipo`.
-- **4 Languages with Instant Hot-Switch**
-  - **English**, **简体中文**, **繁體中文**, and **日本語** — follows macOS system language by default or switches live in Preferences without restarting.
-- **Dual Distribution Modes**
-  - **Direct Enhanced** (default): supports direct auto-paste on Enter via macOS Accessibility API, plus runtime toggle between *Direct Paste* and *Copy Only* (and optional *Single-Click to Paste*).
-  - **App Store Sandbox (`-DAPP_STORE`)**: compiles cleanly with `com.apple.security.app-sandbox = true` and excludes Accessibility automation code.
+### 1. Clipboard History & Keyboard-First Workflow
+- **Non-activating floating panel (`780 × 620`)**: Appears over any Space or full-screen app **without stealing focus** from your active editor. Hit `Enter` to paste straight back to the cursor.
+- **Ultra-fast search**: Supports fuzzy highlighting, `@app` source filtering (`@xcode`, `@chrome`), `#tag` filtering, and **Chinese Pinyin / initials** without switching IME.
+- **Rich format support**: Text & code snippets, Hex colors (`#38BDF8` → copy RGB/HSL), URLs (browser open & tracking-param stripping), images (lazy TIFF + PNG + file-URL compatibility for WeChat/Chrome/Electron/Slack), and multi-file entries.
+- **`⌘K` Quick Actions & Paste Queue**: JSON beautify/minify/escape, `camelCase`/`snake_case`, uppercase/lowercase, single-line trim, Base64 & URL encode, **offline system translation**, **Paste Queue**, `#tag` organization, and **`⌘Z` delete undo**.
+- **Privacy first**: Automatically ignores `Concealed`/`Transient` entries (1Password, Bitwarden, Keychain, KeePassXC), optional Universal Clipboard skip, custom app blocklist, and **timed capture pause** (15m / 1h / indefinite).
+
+### 2. Pro Screenshot & Scrolling Capture
+- **Area Screenshot (`⌥ A`)**: Pixel-level magnifier with Hex color copy, window hover detection, aspect-ratio lock (`Tab` cycles Free / 16:9 / 4:3 / 1:1 / 3:2), and **delayed capture** (3s / 5s countdown).
+- **Clean Independent Window Capture**: Press **`Space`** while hovering a window (or pick from the menu bar) to capture it cleanly with its native alpha channel and optional drop shadow via `SCContentFilter(desktopIndependentWindow:)` — zero overlapping background clutter.
+- **Vertical & Horizontal Scrolling Capture (`⌥ S`)**: Live stitching with sticky header/footer detection, textured-row MAD verification (prevents white-margin false locks), automatic `.noMatch` recovery, **horizontal scroll mode**, and **Vision registration fallback** (`VNTranslationalImageRegistrationRequest`). Includes Accessibility-backed auto-scroll in Direct builds.
+- **SCShareableContent Cache**: Short-TTL content cache invalidated on display changes for snappy capture startup.
+- **Instant Hide Desktop Icons**: Zero-flicker wallpaper overlay above `.desktopIconWindow` — hides/restores desktop icons instantaneously without restarting Finder.
+
+### 3. Annotation Editor & Procedural Background Frames
+- **Full toolset**: Select, Rectangle, Ellipse, **4 Arrow styles** (Tapered, Straight, Curved, Double), Line, Pen, Highlighter, **4 Redaction styles** (Pixelate, Blur, **SecureBlur**, **Blackout**), **Spotlight** cutout highlight, **6 Text styles** (Plain, Outline, Box, Rounded, Capsule, Monospaced Code Box), Step badges (auto-renumbering), **Emoji stickers**, and **Image stickers** (`I` or `⌘V` paste).
+- **Smart ergonomics**: Alignment **snapping guides** (canvas center/edges & sibling edges), **tool lock toggle** for continuous drawing, **persistent style presets**, and **editable annotation project history**.
+- **Procedural Background Beautification**: Wrap screenshots in transparent, solid, or **11 built-in gradients** with adjustable padding, corner radius, drop shadow, and aspect ratios (`Auto`, `16:9`, `4:3`, `1:1`, `3:2`) — zero bundled wallpaper bloat.
+- **Image transforms & multi-format export**: Interactive **Crop** (with rule-of-thirds), **Rotate 90°**, **Flip H/V**, **Resize 50%**, native `ImageIO` export to **PNG / HEIC / JPEG**, and **filename templates** (`{date}`, `{time}`, `{app}`, `{window}`, `{w}`, `{h}`, `{seq}`).
+
+### 4. Quick Access Overlay & Floating Desktop Cards (`⌘ T`)
+- **Quick Access Preview Card**: Slides into the bottom-right corner after capture (stacks up to 3, pauses auto-dismiss on hover). Drag out straight to any app, or one-click Copy, Edit, Pin, OCR, Save, or Close.
+- **Always-on-top Floating Cards**: Pin text, links, colors, images, or files above all apps with **5 color header palettes**, corner resizing, **uniform snap-stack alignment**, **collapsible floating orb (`−`)**, **click-through mode**, **opacity adjustment**, and cross-app drag-and-drop (with `AXDropVerifier` fallback for Electron apps).
+
+### 5. Offline Vision OCR, QR Codes & LAN Phone Sync
+- **Offline Vision OCR & Barcode/QR Detection**: Zero-upload text and QR/barcode recognition directly from screenshots, floating cards, or clipboard images.
+- **Offline LAN Phone Sync**: Direct Wi-Fi pairing with bidirectional Mac ↔ phone text, image, and streaming file transfers (up to 2 GB) with zero cloud servers.
+
+---
+
+## URL Scheme Automation
+
+Trigger Clipo from Raycast, Alfred, Shortcuts, BetterTouchTool, or Terminal:
+
+| URL | Action |
+| :--- | :--- |
+| `clipo://capture-area` | Start area screenshot (`?delay=3` optional) |
+| `clipo://capture-window` | Start clean independent window capture |
+| `clipo://scroll` | Start vertical scrolling capture (`?direction=horizontal` for horizontal) |
+| `clipo://ocr` | Launch screen OCR capture |
+| `clipo://toggle-desktop-icons` | Visually hide / restore desktop icons |
+| `clipo://toggle-floats` | Show / hide all floating desktop cards |
+| `clipo://history` | Open Clipo clipboard panel |
+| `clipo://settings` | Open Preferences |
 
 ---
 
@@ -106,92 +120,83 @@ Measured on Apple Silicon (`Release` build, 1,000 clipboard entries):
 
 | Shortcut | Action |
 | :--- | :--- |
-| `⌥ V` | Toggle Clipo floating panel *(customizable + presets in Preferences)* |
-| `↑` / `↓` or `⌃P` / `⌃N` | Move selection up / down |
-| `⌘↑` / `⌘↓` | Jump to top / bottom |
-| `PageUp` / `PageDown` | Page through history |
-| `Enter` | Paste selected item *(or copy only depending on setting)* |
-| `⇧ Enter` | Paste as plain text / copy file paths |
-| `⌘ 1` – `⌘ 9` | Instant paste top 9 items |
-| `⌘ K` | Open Quick Actions menu *(JSON format, Clean URL, transforms, etc.)* |
-| `⌘ C` | Copy to clipboard and close |
-| `⇧ ⌘ C` | Copy to clipboard *(keep panel open)* |
-| `⌘ T` | Float selected item on desktop *(always-on-top, multi-card, cross-app drag-and-drop)* |
-| `⌘ P` | Pin / Unpin item *(pinned items are never auto-pruned)* |
-| `⌘ ⌫` | Delete selected item |
-| `⌘ Z` | Undo last deletion *(restores text & images)* |
-| `⌘ O` | Open link in browser / image in Preview / reveal file in Finder |
-| `⌘ S` | Save selected image as PNG |
-| `Tab` / `⇧ Tab` | Cycle category filters *(All / Text / Links / Images / Files / Pinned)* |
-| `⌘ F` / `⌘ L` | Refocus search bar |
-| `⌘ ,` | Open Preferences |
-| `Esc` | Clear search query, or close panel |
+| `⌥ V` | Toggle Clipo clipboard panel *(customizable)* |
+| `⌥ A` | Area screenshot *(hover window + `Space` for clean window capture)* |
+| `⌥ S` | Scrolling screenshot *(press `S` during area capture to switch)* |
+| `↑` / `↓` or `⌃P` / `⌃N` | Navigate history items |
+| `Enter` / `⇧ Enter` | Paste item / Paste as plain text |
+| `⌘ 1` – `⌘ 9` | Quick paste top 9 items |
+| `⌘ K` | Open Quick Actions menu |
+| `⌘ C` / `⇧⌘ C` | Copy & close / Copy keeping panel open |
+| `⌘ T` | Pin item as floating desktop card |
+| `⌘ P` | Favorite / pin item inside history |
+| `⌘ ⌫` / `⌘ Z` | Delete item / Undo last deletion |
+| `⌘ O` / `⌘ S` | Open link or reveal file / Save image |
+| `Tab` / `⇧ Tab` | Switch category tabs *(or cycle aspect ratio during screenshot)* |
+| `0`–`9`, `V`, `E`, `I` | Annotation tools *(Spotlight, Shapes, Arrow, Pen, Mosaic, Text, Step, Emoji, Image)* |
+| `Esc` | Clear search / Cancel capture / Hide panel |
 
 ---
 
-## Download & Install
+## Build & Install
 
-### Prebuilt Binary (Recommended)
+### Prebuilt Release
+Download the latest **`Clipo-v*-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) and drag **Clipo.app** to `/Applications`.
 
-Download the latest **`Clipo-v*-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest), open the DMG, and drag **Clipo.app** into **Applications**.
+```bash
+# If macOS Gatekeeper warns on ad-hoc signed builds:
+xattr -cr /Applications/Clipo.app
+```
 
-> **First launch note**: Because open-source releases use ad-hoc signing (not notarized with a paid Apple Developer ID), if macOS Gatekeeper blocks the first launch, right-click `Clipo.app → Open`, or run once:
-> ```bash
-> xattr -cr /Applications/Clipo.app
-> ```
-
-### Build from Source
-
-Requires **macOS 13+** and Xcode Command Line Tools (`swift` 5.9+; full Xcode is not required).
-
+### Build from Source (macOS 13+, Command Line Tools only)
 ```bash
 git clone https://github.com/aluoapp/tiny-clipboard.git
 cd tiny-clipboard
 
-# Run all 15 unit tests & performance benchmarks
+# Run all 33 unit tests & performance benchmarks
 make test
 
-# Build Direct Enhanced Release bundle and install to /Applications/Clipo.app
+# Build Direct Release bundle (~8.7 MB), install to /Applications/Clipo.app, and launch
 make install
 
-# Or build & run locally without installing to /Applications
-make run
-
 # Build Mac App Store sandboxed bundle (dist/appstore/Clipo.app)
-make build-appstore
+./scripts/bundle.sh appstore release
 ```
 
 ---
 
-## Permissions
+## Permissions & Dual Build Channels
 
-- **Clipboard Monitoring & Global Hotkey**: Works out of the box with **no special permissions**.
-- **Auto-Paste on Enter (Direct build only)**: Grant permission once in **System Settings → Privacy & Security → Accessibility → Clipo**. Without it, Clipo gracefully copies items to your clipboard so you can press `⌘V` manually.
-  - *Note for local builds*: Rebuilding locally changes the ad-hoc signature hash. If auto-paste stops after reinstalling, remove the old `Clipo` entry with `−` in Accessibility settings (or run `tccutil reset Accessibility com.clipo.app`) and re-enable it.
+- **Clipboard history & global hotkeys**: Ready out of the box (no permissions required).
+- **Screen Recording**: Required for area, clean window, and scrolling screenshots.
+- **Accessibility** *(Direct build only)*: Enables `Enter` auto-paste and auto-scrolling. Gracefully degrades to copy-only / manual scroll if not granted.
+- **App Store sandbox (`-DAPP_STORE`)**: Automatically strips `CGEvent` injection and uses security-scoped bookmarks for custom save directories.
 
 ---
 
 ## Project Structure
 
 ```text
-├── Config/                      # Info.plist, Direct & AppStore entitlements
-├── Resources/                   # Swallow mascot source icon
+├── Config/                      # Info.plist (incl. clipo:// scheme) & Direct/AppStore entitlements
+├── Resources/                   # Source icon asset
 ├── Sources/
-│   ├── TinyClipboardCore/       # Platform-clean core library (unit tested)
-│   │   ├── Localization/        # 4-language hot-reload L10n engine
-│   │   ├── Models/              # ClipboardItem, AppSettings, HotkeyConfig
-│   │   ├── Services/            # FastSearchEngine (SIMD + Pinyin), PrivacyFilter, TextTransformer
-│   │   └── Storage/             # SQLite WAL DatabaseManager, ImageStore
-│   └── TinyClipboard/           # Native macOS AppKit + SwiftUI app
-│       ├── App/                 # AppDelegate (single-instance, menu bar, migration)
-│       ├── Services/            # ClipboardMonitor, PasteService, HotkeyManager, AppIconCache
-│       └── UI/                  # FloatingPanel, ClipboardView, HistoryList, PreviewPane, Settings
-├── Tests/TinyClipboardCoreTests/# 15 white-box unit & benchmark tests
-└── scripts/                     # Retina iconset generator, menu bar template generator, bundler
+│   ├── TinyClipboardCore/       # Zero-dependency core logic (33 unit tests)
+│   │   ├── Localization/        # en / zh-Hans / zh-Hant / ja hot-switching
+│   │   ├── Models/              # ClipboardItem, AppSettings, ScreenshotModels, LanSyncModels
+│   │   ├── Services/            # FastSearchEngine, ImageStitcher, FilenameTemplateEngine,
+│   │   │                        # PrivacyFilter, TextTransformer, DiagnosticsExporter
+│   │   └── Storage/             # DatabaseManager (SQLite WAL), ImageStore, AnnotationHistoryStore,
+│   │                            # WidgetSnapshotStore
+│   └── TinyClipboard/           # Native AppKit + SwiftUI app layer
+│       ├── App/                 # AppDelegate, DemoScreenshotRenderer, main
+│       ├── Services/            # ScreenCaptureService, DesktopIconHider, VisionOCRService,
+│       │                        # SystemTranslationService, ImageExportService, ClipboardMonitor,
+│       │                        # PasteService, PasteQueueManager, HotkeyManager, LanSyncServer
+│       └── UI/                  # Main panel, FloatingCard, Screenshot/Annotation/QuickAccess, Settings
+├── Tests/TinyClipboardCoreTests/# 33 white-box unit tests & benchmarks
+└── scripts/                     # Icon generators, bundle/signing & release scripts
 ```
-
----
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+[MIT License](LICENSE)
