@@ -27,6 +27,19 @@ public final class FloatingCardPanel: NSPanel {
         maxSize = NSSize(width: 820, height: 680)
     }
 
+    public var onScrollOpacityDelta: ((CGFloat) -> Void)?
+
+    public override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.option) {
+            let delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.008 : 0.04)
+            if abs(delta) > 0.001 {
+                onScrollOpacityDelta?(delta)
+                return
+            }
+        }
+        super.scrollWheel(with: event)
+    }
+
     public override var canBecomeKey: Bool { false }
     public override var canBecomeMain: Bool { false }
 }

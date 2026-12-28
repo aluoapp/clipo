@@ -19,6 +19,8 @@ public final class ScreenshotCoordinator {
     private let overlayController: ScreenshotOverlayController
     private let scrollingController: ScrollingCaptureController
     private let editorController: AnnotationEditorWindowController
+    private let delayController = ScreenshotDelayController()
+    public let annotationHistoryStore: AnnotationHistoryStore?
 
     public var onHideMainPanel: (() -> Void)?
 
@@ -28,7 +30,8 @@ public final class ScreenshotCoordinator {
         imageStore: ImageStore,
         store: ClipboardStore,
         monitor: ClipboardMonitor,
-        floatingCardManager: FloatingCardManager
+        floatingCardManager: FloatingCardManager,
+        annotationHistoryStore: AnnotationHistoryStore? = nil
     ) {
         self.settings = settings
         self.database = database
@@ -36,6 +39,7 @@ public final class ScreenshotCoordinator {
         self.store = store
         self.monitor = monitor
         self.floatingCardManager = floatingCardManager
+        self.annotationHistoryStore = annotationHistoryStore
 
         self.overlayController = ScreenshotOverlayController(settings: settings)
         self.scrollingController = ScrollingCaptureController(settings: settings)
@@ -53,6 +57,15 @@ public final class ScreenshotCoordinator {
         }
         overlayController.onFinishSave = { [weak self] img in
             self?.saveWithPanel(image: img)
+        }
+        overlayController.onOCRImage = { [weak self] img in
+            self?.runOCR(on: img)
+        }
+        overlayController.onQRImage = { [weak self] img in
+            self?.runQR(on: img)
+        }
+        overlayController.onSaveAnnotationProject = { [weak self] id, title, base, anns in
+            self?.persistAnnotationProject(id: id, title: title, baseImage: base, annotations: anns)
         }
         overlayController.onStartScrollCapture = { [weak self] appKitRect in
             self?.scrollingController.start(appKitRect: appKitRect)
@@ -84,11 +97,24 @@ public final class ScreenshotCoordinator {
         editorController.onSaveImage = { [weak self] img in
             self?.saveWithPanel(image: img)
         }
+        editorController.onOCRImage = { [weak self] img in
+            self?.runOCR(on: img)
+        }
+        editorController.onQRImage = { [weak self] img in
+            self?.runQR(on: img)
+        }
+        editorController.onSaveAnnotationProject = { [weak self] id, title, base, anns in
+            self?.persistAnnotationProject(id: id, title: title, baseImage: base, annotations: anns)
+        }
     }
 
     // MARK: - Public Entry Points
 
-    public func startAreaScreenshot() {
+    public func startAreaScreenshot(delaySeconds: Int? = nil) {
+        if delayController.isRunning {
+            delayController.cancel()
+            return
+        }
         if scrollingController.isActive {
             scrollingController.cancel()
         }
@@ -97,8 +123,90 @@ public final class ScreenshotCoordinator {
             return
         }
         onHideMainPanel?()
+
+        let delay = delaySeconds ?? settings.screenshotDelaySeconds
+        if delay > 0 {
+            delayController.start(seconds: delay, language: settings.resolvedLanguage) { [weak self] in
+                self?.overlayController.start(mode: .area)
+            }
+            return
+        }
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             self?.overlayController.start(mode: .area)
+        }
+    }
+
+    public func openAnnotationHistoryEntry(_ entry: AnnotationHistoryEntry) {
+        guard let historyStore = annotationHistoryStore else { return }
+        let url = historyStore.baseImageURL(for: entry)
+        guard let cgImage = VisionOCRService.loadCGImage(from: url) else { return }
+        onHideMainPanel?()
+        editorController.open(
+            image: cgImage,
+            title: entry.title,
+            projectID: entry.id,
+            initialAnnotations: entry.annotations
+        )
+    }
+
+    private func persistAnnotationProject(id: UUID, title: String, baseImage: CGImage, annotations: [AnnotationItem]) {
+        guard let historyStore = annotationHistoryStore,
+              !annotations.isEmpty,
+              let pngData = ScreenCaptureService.pngData(from: baseImage) else { return }
+        let w = baseImage.width
+        let h = baseImage.height
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? historyStore.saveProject(
+                id: id,
+                title: title,
+                basePNGData: pngData,
+                annotations: annotations,
+                imageWidth: w,
+                imageHeight: h
+            )
+        }
+    }
+
+    private func runOCR(on image: CGImage) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let text = await VisionOCRService.recognizeText(in: image)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.store.showToast(L10n.string("action.ocr_empty", language: self.settings.resolvedLanguage))
+                return
+            }
+            OCRResultWindowController.shared.present(
+                text: text,
+                language: self.settings.resolvedLanguage,
+                onCopy: { [weak self] copied in
+                    self?.store.copyAuxiliaryText(copied)
+                },
+                onSaveToHistory: { [weak self] savedText in
+                    self?.store.saveSyntheticTextToHistory(savedText, sourceApp: "Clipo OCR")
+                }
+            )
+        }
+    }
+
+    private func runQR(on image: CGImage) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let codes = await VisionOCRService.detectQRCodes(in: image)
+            guard !codes.isEmpty else {
+                self.store.showToast(L10n.string("action.qr_empty", language: self.settings.resolvedLanguage))
+                return
+            }
+            OCRResultWindowController.shared.present(
+                text: codes.joined(separator: "\n"),
+                language: self.settings.resolvedLanguage,
+                onCopy: { [weak self] copied in
+                    self?.store.copyAuxiliaryText(copied)
+                },
+                onSaveToHistory: { [weak self] savedText in
+                    self?.store.saveSyntheticTextToHistory(savedText, sourceApp: "Clipo QR")
+                }
+            )
         }
     }
 
@@ -132,6 +240,7 @@ public final class ScreenshotCoordinator {
     }
 
     public func cancelActiveCaptures() {
+        delayController.cancel()
         overlayController.cancel()
         scrollingController.cancel()
     }
@@ -238,25 +347,21 @@ public final class ScreenshotCoordinator {
         let lang = settings.resolvedLanguage
         NSApp.activate(ignoringOtherApps: true)
 
+        let defaultFmt = settings.screenshotExportFormat
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let defaultName = "Clipo_\(formatter.string(from: Date())).png"
+        let defaultName = "Clipo_\(formatter.string(from: Date())).\(defaultFmt.fileExtension)"
 
         let panel = NSSavePanel()
         panel.title = L10n.string("shot.save.title", language: lang)
         panel.nameFieldStringValue = defaultName
-        panel.allowedContentTypes = [.png, .jpeg]
+        panel.allowedContentTypes = ImageExportService.allowedUTTypes(defaultFormat: defaultFmt)
         panel.canCreateDirectories = true
 
         if panel.runModal() == .OK, let url = panel.url {
             let ext = url.pathExtension.lowercased()
-            let data: Data?
-            if ext == "jpg" || ext == "jpeg" {
-                data = ScreenCaptureService.jpegData(from: image, quality: 0.92)
-            } else {
-                data = ScreenCaptureService.pngData(from: image)
-            }
-            if let data {
+            let fmt: AppSettings.ScreenshotExportFormat = ext == "heic" ? .heic : ((ext == "jpg" || ext == "jpeg") ? .jpeg : .png)
+            if let data = ImageExportService.encode(image: image, format: fmt, quality: settings.screenshotExportQuality) {
                 try? data.write(to: url, options: .atomic)
             }
             if settings.screenshotAutoCopyToClipboard {

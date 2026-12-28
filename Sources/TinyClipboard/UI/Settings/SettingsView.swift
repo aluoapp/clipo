@@ -14,6 +14,9 @@ final class SettingsViewModel: ObservableObject {
     @Published var scrollHotkeyBanner: String?
     @Published var hasScreenRecordingPermission: Bool = ScreenCaptureService.shared.hasScreenRecordingPermission
     @Published var newBundleID = ""
+    @Published var newTagName = ""
+    @Published var updateStatusText: String?
+    @Published var isCheckingUpdate = false
     @Published var showClearAllConfirm = false
     @Published var copiedPairURIBanner = false
     private var recorderMonitor: Any?
@@ -360,6 +363,47 @@ struct SettingsView: View {
                 Toggle(t("settings.screenshot.show_magnifier"), isOn: $settings.screenshotShowMagnifier)
                 Toggle(t("settings.screenshot.play_sound"), isOn: $settings.screenshotPlaySound)
                 Toggle(t("settings.screenshot.auto_copy_on_save"), isOn: $settings.screenshotAutoCopyToClipboard)
+
+                Picker(t("settings.screenshot.delay"), selection: $settings.screenshotDelaySeconds) {
+                    Text(t("settings.screenshot.delay_off")).tag(0)
+                    Text(L10n.format("settings.screenshot.delay_seconds", language: lang, 3)).tag(3)
+                    Text(L10n.format("settings.screenshot.delay_seconds", language: lang, 5)).tag(5)
+                }
+                .pickerStyle(.segmented)
+
+                Picker(t("settings.screenshot.export_format"), selection: $settings.screenshotExportFormat) {
+                    ForEach(AppSettings.ScreenshotExportFormat.allCases) { fmt in
+                        Text(fmt.displayName).tag(fmt)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if settings.screenshotExportFormat != .png {
+                    HStack {
+                        Text(t("settings.screenshot.export_quality"))
+                        Slider(value: $settings.screenshotExportQuality, in: 0.3...1.0, step: 0.05)
+                        Text("\(Int((settings.screenshotExportQuality * 100).rounded()))%")
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+
+                if let histStore = store.annotationHistoryStore {
+                    let count = histStore.listEntries().count
+                    HStack {
+                        Text(L10n.format("settings.screenshot.annotation_history", language: lang, count))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if count > 0 {
+                            Button(t("settings.screenshot.clear_annotation_history")) {
+                                histStore.clearAll()
+                                viewModel.objectWillChange.send()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
             }
 
             Section(t("settings.screenshot.section.autosave")) {
@@ -769,7 +813,55 @@ struct SettingsView: View {
                 }
             }
 
+            Section(t("settings.tags.section")) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        TextField(t("settings.tags.placeholder"), text: $viewModel.newTagName)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { addCustomTagFromSettings() }
+                        Button(t("settings.tags.add")) {
+                            addCustomTagFromSettings()
+                        }
+                        .disabled(viewModel.newTagName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    if !settings.customTags.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(settings.customTags, id: \.self) { tag in
+                                    HStack(spacing: 4) {
+                                        Text("#\(tag)")
+                                            .font(.system(size: 11, weight: .medium))
+                                        Button {
+                                            settings.removeCustomTag(tag)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                }
+                            }
+                        }
+                    }
+                    Text(t("settings.tags.hint"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section(t("settings.section.cleanup")) {
+                HStack(spacing: 8) {
+                    Button(t("settings.privacy.clear_untagged_images")) {
+                        store.clearImages(tagged: false)
+                    }
+                    Button(t("settings.privacy.clear_tagged_images")) {
+                        store.clearImages(tagged: true)
+                    }
+                }
                 HStack {
                     Button(t("settings.cleanup.unpinned")) {
                         store.clearHistory(keepPinned: true)
@@ -778,6 +870,36 @@ struct SettingsView: View {
                     Button(t("settings.cleanup.all"), role: .destructive) {
                         viewModel.showClearAllConfirm = true
                     }
+                }
+            }
+
+            Section(t("settings.advanced.diagnostics")) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Button(t("settings.advanced.export_diagnostics")) {
+                            exportDiagnosticsReport()
+                        }
+                        if !BuildChannel.isAppStore {
+                            Button(t("settings.advanced.check_update")) {
+                                checkForUpdates()
+                            }
+                            .disabled(viewModel.isCheckingUpdate)
+                        }
+                        if viewModel.isCheckingUpdate {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                    if let status = viewModel.updateStatusText {
+                        Text(status)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(t("settings.advanced.export_diagnostics_hint"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Text(t("settings.advanced.widget_snapshot_hint"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
                 }
             }
         }
@@ -1147,6 +1269,37 @@ struct SettingsView: View {
                     .fill(Color.green.opacity(0.08))
             )
 
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(t("settings.privacy.universal_clipboard"), isOn: $settings.skipsUniversalClipboard)
+                Text(t("settings.privacy.universal_clipboard_hint"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Text(t("settings.privacy.pause_section"))
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer()
+                if settings.isMonitoringPaused {
+                    if let until = settings.capturePausedUntil {
+                        let df = DateFormatter()
+                        let _ = (df.dateFormat = "HH:mm")
+                        Text(L10n.format("settings.privacy.pause_active_until", language: lang, df.string(from: until)))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                    }
+                    Button(t("menu.resume_paused")) {
+                        settings.resumeCapture()
+                    }
+                    .controlSize(.small)
+                } else {
+                    Button(t("menu.pause_15m")) { settings.pauseCapture(for: 900) }
+                        .controlSize(.small)
+                    Button(t("menu.pause_1h")) { settings.pauseCapture(for: 3600) }
+                        .controlSize(.small)
+                }
+            }
+
             Text(t("settings.privacy.list_title"))
                 .font(.system(size: 12, weight: .semibold))
 
@@ -1200,6 +1353,41 @@ struct SettingsView: View {
     private func addManualBundleID() {
         settings.addIgnoredBundleID(viewModel.newBundleID)
         viewModel.newBundleID = ""
+    }
+
+    private func addCustomTagFromSettings() {
+        settings.addCustomTag(viewModel.newTagName)
+        viewModel.newTagName = ""
+    }
+
+    private func exportDiagnosticsReport() {
+        let report = store.buildDiagnosticsReport()
+        guard let data = try? report.toJSONData() else { return }
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.json]
+        savePanel.nameFieldStringValue = "Clipo-Diagnostics-\(Int(Date().timeIntervalSince1970)).json"
+        savePanel.canCreateDirectories = true
+        if savePanel.runModal() == .OK, let dest = savePanel.url {
+            try? data.write(to: dest, options: .atomic)
+        }
+    }
+
+    private func checkForUpdates() {
+        viewModel.isCheckingUpdate = true
+        viewModel.updateStatusText = nil
+        Task { @MainActor in
+            let result = await UpdateCheckerService.checkLatest()
+            viewModel.isCheckingUpdate = false
+            switch result {
+            case .upToDate(let current):
+                viewModel.updateStatusText = L10n.format("settings.advanced.update_latest", language: lang, current)
+            case .updateAvailable(let latest, let url):
+                viewModel.updateStatusText = L10n.format("settings.advanced.update_available", language: lang, latest)
+                NSWorkspace.shared.open(url)
+            case .failed:
+                viewModel.updateStatusText = t("settings.advanced.update_failed")
+            }
+        }
     }
 
     private func pickApplication() {

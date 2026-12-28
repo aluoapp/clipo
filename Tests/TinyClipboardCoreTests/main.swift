@@ -1044,5 +1044,143 @@ runTest("滚动长截图：纯白留白落地页不误判吸顶吸底 + 极速�
     }
 }
 
+runTest("Extended TextTransformer & smart recommendations") {
+    try check(TextTransformer.transform("{\"b\":2,\"a\":1}", kind: .minifyJSON) == "{\"a\":1,\"b\":2}", "minifyJSON failed")
+    let escaped = TextTransformer.transform("hello\n\"world\"", kind: .jsonEscape) ?? ""
+    try check(TextTransformer.transform(escaped, kind: .jsonUnescape) == "hello\n\"world\"", "json escape/unescape roundtrip failed")
+
+    let b64 = TextTransformer.transform("Clipo Mac App", kind: .base64Encode) ?? ""
+    try check(TextTransformer.transform(b64, kind: .base64Decode) == "Clipo Mac App", "base64 roundtrip failed")
+    try check(TextTransformer.recommendedTransforms(for: b64).contains(.base64Decode), "should recommend base64Decode")
+
+    let urlEnc = TextTransformer.transform("你好 world&x=1", kind: .urlEncode) ?? ""
+    try check(TextTransformer.transform(urlEnc, kind: .urlDecode) == "你好 world&x=1", "url encode/decode roundtrip failed")
+    try check(TextTransformer.recommendedTransforms(for: urlEnc).contains(.urlDecode), "should recommend urlDecode")
+
+    try check(TextTransformer.transform("hello_world_test", kind: .camelCase) == "helloWorldTest", "camelCase failed")
+    try check(TextTransformer.transform("helloWorldTest", kind: .snakeCase) == "hello_world_test", "snakeCase failed")
+    try check(TextTransformer.transform("helloWorldTest", kind: .kebabCase) == "hello-world-test", "kebabCase failed")
+
+    try check(TextTransformer.recommendedTransforms(for: "1700000000").contains(.timestampToDate), "should recommend timestampToDate")
+    try check(TextTransformer.transform("1700000000", kind: .timestampToDate) != nil, "timestampToDate failed")
+    try check(TextTransformer.transform("2025-01-01 00:00:00", kind: .dateToTimestamp) != nil, "dateToTimestamp failed")
+
+    try check(TextTransformer.transform("b\na\nc", kind: .sortLines) == "a\nb\nc", "sortLines failed")
+    try check(TextTransformer.transform("a\nb\na\nc\nb", kind: .dedupeLines) == "a\nb\nc", "dedupeLines failed")
+}
+
+runTest("PrivacyFilter Universal Clipboard filtering") {
+    let filter = PrivacyFilter()
+    try check(
+        !filter.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "com.apple.is-remote-clipboard"], sourceBundleID: "com.apple.Safari", ignoredBundleIDs: [], skipsUniversalClipboard: false),
+        "Should allow remote clipboard when skipsUniversalClipboard is false"
+    )
+    try check(
+        filter.shouldIgnore(pasteboardTypes: ["public.utf8-plain-text", "com.apple.is-remote-clipboard"], sourceBundleID: "com.apple.Safari", ignoredBundleIDs: [], skipsUniversalClipboard: true),
+        "Should ignore remote clipboard when skipsUniversalClipboard is true"
+    )
+}
+
+runTest("Database tags, OCR indexing, tagged image cleanup & FastSearchEngine #tag") {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("clipo_ext_\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+    let db = try DatabaseManager(databaseURL: tmpDir.appendingPathComponent("test.sqlite"))
+
+    let textItem = ClipboardItem(
+        contentHash: "h_tag_1",
+        type: .text,
+        textContent: "API endpoint config",
+        tags: ["work", "api"]
+    )
+    let untaggedImg = ClipboardItem(
+        contentHash: "h_img_untagged",
+        type: .image,
+        imagePath: "images/u.png",
+        thumbPath: "thumbs/u.png",
+        byteSize: 100
+    )
+    let taggedImg = ClipboardItem(
+        contentHash: "h_img_tagged",
+        type: .image,
+        imagePath: "images/t.png",
+        thumbPath: "thumbs/t.png",
+        byteSize: 100,
+        tags: ["design"]
+    )
+    try db.upsert(textItem)
+    try db.upsert(untaggedImg)
+    try db.upsert(taggedImg)
+    try db.updateOCRText(id: taggedImg.id, text: "Invoice Total 2026")
+
+    let fetched = try db.fetchItems(limit: 10)
+    try check(fetched.count == 3, "Expected 3 items")
+    let loadedText = fetched.first { $0.id == textItem.id }
+    try check(loadedText?.tags == ["work", "api"], "Expected tags to persist")
+
+    let engine = FastSearchEngine()
+    engine.rebuild(with: fetched)
+    try check(engine.search(query: "#api").count == 1, "#api query should match 1 item")
+    try check(engine.search(query: "", selectedTag: "design").count == 1, "selectedTag should match 1 item")
+    try check(engine.search(query: "invoice").count == 1, "OCR text should be searchable")
+
+    let removed = try db.clearImages(tagged: false, keepPinned: true)
+    try check(removed.contains("images/u.png"), "Untagged image should be removed")
+    try check(!removed.contains("images/t.png"), "Tagged image must remain")
+}
+
+runTest("Timed pause auto-expiry in AppSettings") {
+    let suiteName = "com.clipo.test.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let settings = AppSettings(defaults: defaults)
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    settings.pauseCapture(for: 60, now: t0)
+    try check(settings.checkAndRefreshPauseState(now: t0.addingTimeInterval(30)) == true, "Should still be paused at +30s")
+    try check(settings.checkAndRefreshPauseState(now: t0.addingTimeInterval(61)) == false, "Should auto-resume at +61s")
+    try check(!settings.isMonitoringPaused, "isMonitoringPaused should clear on expiry")
+}
+
+runTest("AnnotationHistoryStore, WidgetSnapshotStore & DiagnosticsReport") {
+    let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("clipo_aux_\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let hist = try AnnotationHistoryStore(baseDirectory: tmpDir, maxEntries: 2)
+    let ann = AnnotationItem(tool: .arrow, startPoint: .zero, endPoint: CGPoint(x: 40, y: 40), color: .red, lineWidth: 3)
+    let e1 = try hist.saveProject(title: "One", basePNGData: Data([1, 2, 3]), annotations: [ann], imageWidth: 100, imageHeight: 100)
+    _ = try hist.saveProject(title: "Two", basePNGData: Data([4, 5, 6]), annotations: [ann], imageWidth: 100, imageHeight: 100)
+    _ = try hist.saveProject(title: "Three", basePNGData: Data([7, 8, 9]), annotations: [ann], imageWidth: 100, imageHeight: 100)
+    let listed = hist.listEntries()
+    try check(listed.count == 2, "Should enforce maxEntries=2")
+    try check(!listed.contains(where: { $0.id == e1.id }), "Oldest entry should be evicted")
+
+    let snapStore = WidgetSnapshotStore(snapshotURL: tmpDir.appendingPathComponent("widget.json"))
+    let item = ClipboardItem(contentHash: "s1", type: .text, textContent: "Pinned note", isPinned: true, tags: ["pin"])
+    try snapStore.writeSnapshot(from: [item], maxItems: 5, language: .en)
+    let readSnap = snapStore.readSnapshot()
+    try check(readSnap?.pinnedCount == 1 && readSnap?.items.count == 1, "Widget snapshot roundtrip failed")
+
+    DiagnosticLog.shared.record("Test", "Hello")
+    let report = DiagnosticsReport(
+        appVersion: "1.0.0",
+        buildChannel: "direct",
+        osVersion: "macOS",
+        totalItems: 10,
+        pinnedItems: 2,
+        imageItems: 3,
+        taggedItems: 1,
+        annotationHistoryCount: 2,
+        accessibilityTrusted: true,
+        screenRecordingTrusted: true,
+        isMonitoringPaused: false,
+        skipsUniversalClipboard: false,
+        maxHistoryCount: 500,
+        retentionDays: 30,
+        recentEvents: DiagnosticLog.shared.snapshot()
+    )
+    let json = try report.toJSONData()
+    try check(json.count > 40, "Diagnostics JSON export failed")
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

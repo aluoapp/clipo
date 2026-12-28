@@ -112,8 +112,9 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             commitInlineTextIfNeeded()
         }
 
-        switch state.tool {
-        case .select:
+        // Allow directly selecting & dragging any existing non-freehand annotation
+        // even while a drawing tool (rect / arrow / step / text) is active.
+        if state.tool != .pen && state.tool != .highlighter && state.tool != .mosaic {
             if let hit = state.annotations.reversed().first(where: { $0.hitTest(point: point) }) {
                 state.selectedID = hit.id
                 if event.clickCount == 2 && hit.tool == .text {
@@ -124,9 +125,14 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 draggingOriginalItem = hit
                 dragStartPoint = point
                 didPushUndoForDrag = false
-            } else {
-                state.selectedID = nil
+                needsDisplay = true
+                return
             }
+        }
+
+        switch state.tool {
+        case .select:
+            state.selectedID = nil
             needsDisplay = true
 
         case .text:
@@ -134,11 +140,7 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 commitInlineTextIfNeeded()
                 return
             }
-            if let hit = state.annotations.reversed().first(where: { $0.tool == .text && $0.hitTest(point: point) }) {
-                beginInlineTextEdit(at: hit.startPoint, existing: hit)
-            } else {
-                beginInlineTextEdit(at: point, existing: nil)
-            }
+            beginInlineTextEdit(at: point, existing: nil)
 
         case .step:
             let stepItem = AnnotationItem(
@@ -150,6 +152,7 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 stepNumber: state.nextStepNumber
             )
             state.add(stepItem)
+            state.selectedID = stepItem.id
 
         case .pen, .highlighter, .mosaic:
             dragStartPoint = point
@@ -183,7 +186,8 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     public override func mouseDragged(with event: NSEvent) {
         let point = clampedPoint(convert(event.locationInWindow, from: nil))
 
-        if state.tool == .select, let id = draggingAnnotationID, let original = draggingOriginalItem {
+        if let id = draggingAnnotationID, let original = draggingOriginalItem {
+            NSCursor.closedHand.set()
             let dx = point.x - dragStartPoint.x
             let dy = point.y - dragStartPoint.y
             if !didPushUndoForDrag && (abs(dx) > 1.5 || abs(dy) > 1.5) {
@@ -211,10 +215,11 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     }
 
     public override func mouseUp(with event: NSEvent) {
-        if state.tool == .select {
+        if draggingAnnotationID != nil {
             draggingAnnotationID = nil
             draggingOriginalItem = nil
             didPushUndoForDrag = false
+            window?.invalidateCursorRects(for: self)
             return
         }
 

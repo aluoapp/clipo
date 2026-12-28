@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-public enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
+public enum AnnotationTool: String, CaseIterable, Codable, Identifiable, Sendable {
     case select
     case rect
     case ellipse
@@ -63,7 +63,7 @@ public enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-public enum MosaicStyle: String, CaseIterable, Identifiable, Sendable {
+public enum MosaicStyle: String, CaseIterable, Codable, Identifiable, Sendable {
     case pixelate
     case blur
 
@@ -155,7 +155,7 @@ public struct CodablePoint: Equatable, Codable, Sendable {
 }
 
 /// Immutable annotation element stored in top-left image/canvas coordinates (origin at top-left, +y downward).
-public struct AnnotationItem: Identifiable, Equatable, Sendable {
+public struct AnnotationItem: Identifiable, Equatable, Codable, Sendable {
     public let id: UUID
     public var tool: AnnotationTool
     public var startPoint: CGPoint

@@ -26,11 +26,17 @@ public final class FloatingCardManager {
     private var orbViewModel: FloatingOrbViewModel?
     private var savedOrbOrigin: NSPoint?
     public private(set) var isCollapsedToOrb: Bool = false
+    public private(set) var areCardsTemporarilyHidden: Bool = false
 
     public var onCopyItem: ((ClipboardItem) -> Void)?
     public var onDoubleClickItem: ((ClipboardItem) -> Void)?
     public var onDropFallbackItem: ((ClipboardItem, NSPoint) -> Void)?
+    public var onExtractOCRItem: ((ClipboardItem) -> Void)?
     public var onCountChanged: ((Int) -> Void)?
+
+    public var hasClickThroughCards: Bool {
+        entries.values.contains { $0.panel.ignoresMouseEvents }
+    }
 
     public var openCount: Int { entries.count }
 
@@ -96,6 +102,9 @@ public final class FloatingCardManager {
         )
 
         let itemID = item.id
+        panel.onScrollOpacityDelta = { [weak self] delta in
+            self?.adjustOpacity(id: itemID, delta: delta)
+        }
         let cardView = FloatingCardView(
             viewModel: viewModel,
             onCopy: { [weak self] in
@@ -126,6 +135,12 @@ public final class FloatingCardManager {
             onMinimizeAllToOrb: { [weak self] in
                 self?.minimizeAllToOrb(anchorCardID: itemID)
             },
+            onToggleClickThrough: { [weak self] in
+                self?.toggleClickThrough(id: itemID)
+            },
+            onExtractOCR: item.type == .image ? { [weak self] in
+                self?.onExtractOCRItem?(item)
+            } : nil,
             onClose: { [weak self] in
                 self?.close(id: itemID)
             },
@@ -157,6 +172,50 @@ public final class FloatingCardManager {
     }
 
     // MARK: - Collapsible Floating Orb (Minimize & Restore All Cards)
+
+    public func toggleClickThrough(id: UUID) {
+        guard let entry = entries[id] else { return }
+        let next = !entry.panel.ignoresMouseEvents
+        entry.panel.ignoresMouseEvents = next
+        entry.viewModel.isClickThrough = next
+        onCountChanged?(entries.count)
+    }
+
+    public func disableClickThroughForAll() {
+        for entry in entries.values {
+            entry.panel.ignoresMouseEvents = false
+            entry.viewModel.isClickThrough = false
+        }
+        onCountChanged?(entries.count)
+    }
+
+    public func adjustOpacity(id: UUID, delta: CGFloat) {
+        guard let entry = entries[id] else { return }
+        let clamped = max(0.25, min(1.0, entry.panel.alphaValue + delta))
+        entry.panel.alphaValue = clamped
+        entry.viewModel.flashOpacityHUD(clamped)
+    }
+
+    /// Toggles visibility of all floating cards (bound to dedicated floatingCardHideHotkey).
+    public func toggleAllVisibility() {
+        guard !entries.isEmpty else { return }
+        if isCollapsedToOrb {
+            restoreAllFromOrb(snapStack: false)
+            return
+        }
+        if areCardsTemporarilyHidden {
+            areCardsTemporarilyHidden = false
+            for entry in entries.values {
+                entry.panel.orderFrontRegardless()
+            }
+        } else {
+            areCardsTemporarilyHidden = true
+            for entry in entries.values {
+                entry.panel.orderOut(nil)
+            }
+        }
+        onCountChanged?(entries.count)
+    }
 
     public func minimizeAllToOrb(anchorCardID: UUID? = nil) {
         guard !entries.isEmpty, !isCollapsedToOrb else { return }

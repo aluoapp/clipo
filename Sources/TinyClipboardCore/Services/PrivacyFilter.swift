@@ -12,17 +12,26 @@ public struct PrivacyFilter: Sendable {
         "Pasteboard generator type"
     ]
 
+    /// Marker written by Apple Continuity / Universal Clipboard (Handoff across Mac/iPhone/iPad).
+    public static let universalClipboardPasteboardTypes: Set<String> = [
+        "com.apple.is-remote-clipboard"
+    ]
+
     public init() {}
 
     public func shouldIgnore(
         pasteboardTypes: [String],
         sourceBundleID: String?,
         ignoredBundleIDs: [String],
-        selfBundleID: String? = Bundle.main.bundleIdentifier
+        selfBundleID: String? = Bundle.main.bundleIdentifier,
+        skipsUniversalClipboard: Bool = false
     ) -> Bool {
         // 1. Check standard concealed / transient markers
         for type in pasteboardTypes {
             if Self.sensitivePasteboardTypes.contains(type) {
+                return true
+            }
+            if skipsUniversalClipboard && Self.universalClipboardPasteboardTypes.contains(type) {
                 return true
             }
         }

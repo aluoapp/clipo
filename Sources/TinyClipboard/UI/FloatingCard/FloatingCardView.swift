@@ -14,11 +14,14 @@ final class FloatingCardViewModel: ObservableObject {
     @Published var isPulsing: Bool = false
     @Published var loadedImage: NSImage?
     @Published var imageFailed: Bool = false
+    @Published var opacityHUDValue: Int?
+    @Published var isClickThrough: Bool = false
 
     let item: ClipboardItem
     let imageStore: ImageStore
 
     private var copyResetWorkItem: DispatchWorkItem?
+    private var opacityResetWorkItem: DispatchWorkItem?
 
     var activeSwatch: FloatingCardSwatch? {
         palette.swatch(at: colorIndex)
@@ -57,6 +60,16 @@ final class FloatingCardViewModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { [weak self] in
             self?.isPulsing = false
         }
+    }
+
+    func flashOpacityHUD(_ alpha: CGFloat) {
+        opacityResetWorkItem?.cancel()
+        opacityHUDValue = Int((alpha * 100).rounded())
+        let work = DispatchWorkItem { [weak self] in
+            self?.opacityHUDValue = nil
+        }
+        opacityResetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
     }
 
     /// Decodes a dedicated crisp bitmap (up to 1200px) owned by this floating card so
@@ -238,6 +251,8 @@ struct FloatingCardView: View {
     let onUniformAllToThisSize: () -> Void
     let onArrangeAll: () -> Void
     let onMinimizeAllToOrb: () -> Void
+    let onToggleClickThrough: () -> Void
+    let onExtractOCR: (() -> Void)?
     let onClose: () -> Void
     let onCloseAll: () -> Void
 
@@ -319,6 +334,16 @@ struct FloatingCardView: View {
                 Divider().opacity(colorScheme == .dark ? 0.25 : 0.14)
                 bottomHintBar
             }
+
+            if let pct = viewModel.opacityHUDValue {
+                Text(L10n.format("card.opacity", language: lang, pct))
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule(style: .continuous).fill(Color.black.opacity(0.75)))
+                    .allowsHitTesting(false)
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
@@ -385,6 +410,26 @@ struct FloatingCardView: View {
                     hoverFillColor: headerButtonHoverNS,
                     toolTip: L10n.string("float.menu.uniform_all", language: lang),
                     onClick: onUniformAllToThisSize
+                )
+                .frame(width: 20, height: 22)
+
+                if item.type == .image, let onExtractOCR {
+                    FirstClickIconButton(
+                        symbolName: "text.viewfinder",
+                        tintColor: headerForegroundNS,
+                        hoverFillColor: headerButtonHoverNS,
+                        toolTip: L10n.string("card.ocr", language: lang),
+                        onClick: onExtractOCR
+                    )
+                    .frame(width: 20, height: 22)
+                }
+
+                FirstClickIconButton(
+                    symbolName: viewModel.isClickThrough ? "cursorarrow.slash" : "cursorarrow.and.square.on.square.dashed",
+                    tintColor: viewModel.isClickThrough ? .systemOrange : headerForegroundNS,
+                    hoverFillColor: headerButtonHoverNS,
+                    toolTip: L10n.string(viewModel.isClickThrough ? "card.click_through_off" : "card.click_through_on", language: lang),
+                    onClick: onToggleClickThrough
                 )
                 .frame(width: 20, height: 22)
 

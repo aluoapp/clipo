@@ -45,6 +45,13 @@ public struct ClipboardView: View {
                 Divider().opacity(hairlineOpacity)
                 filterBar
                     .background(ZStack { headerTint.opacity(0.6); WindowDragHeaderView() })
+                if !store.availableTags.isEmpty {
+                    tagFilterBar
+                        .background(headerTint.opacity(0.45))
+                }
+                if !store.pasteQueue.isEmpty {
+                    pasteQueueBar
+                }
                 Divider().opacity(hairlineOpacity)
 
                 HStack(spacing: 0) {
@@ -145,12 +152,20 @@ public struct ClipboardView: View {
             }
 
             if store.settings.isMonitoringPaused {
-                Label(store.t("status.paused"), systemImage: "pause.circle.fill")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.orange.opacity(0.15)))
+                Menu {
+                    Button(store.t("menu.resume_paused")) {
+                        store.settings.resumeCapture()
+                    }
+                } label: {
+                    Label(store.t("status.paused"), systemImage: "pause.circle.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.orange.opacity(0.15)))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
 
             HStack(spacing: 4) {
@@ -215,6 +230,69 @@ public struct ClipboardView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+    }
+
+    private var tagFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(store.availableTags, id: \.self) { tag in
+                    let isSelected = store.selectedTag?.caseInsensitiveCompare(tag) == .orderedSame
+                    Button {
+                        store.selectedTag = isSelected ? nil : tag
+                    } label: {
+                        Text("#\(tag)")
+                            .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                            .foregroundStyle(isSelected ? Color.white : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(isSelected ? Color.accentColor : Color.primary.opacity(0.06))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 5)
+        }
+    }
+
+    private var pasteQueueBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "list.number")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text(L10n.format("queue.title", language: store.language, store.pasteQueue.count))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.primary)
+            if let next = store.pasteQueue.nextItem {
+                Text(next.previewTitle(in: store.language))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button(store.t("queue.paste_next")) {
+                store.pasteNextFromQueue()
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.mini)
+            Button(store.t("queue.skip")) {
+                store.skipNextInQueue()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            Button(store.t("queue.clear")) {
+                store.clearPasteQueue()
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.mini)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 5)
+        .background(Color.accentColor.opacity(0.08))
     }
 
     private var footerBar: some View {

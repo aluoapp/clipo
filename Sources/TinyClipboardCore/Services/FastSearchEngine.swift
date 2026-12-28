@@ -14,6 +14,8 @@ public final class FastSearchEngine {
         let textBytes: [UInt8]
         let sourceBytes: [UInt8]
         let filesBytes: [UInt8]
+        var tagsBytes: [UInt8]
+        var ocrBytes: [UInt8]
         let pinyinFullBytes: [UInt8]
         let pinyinInitialsBytes: [UInt8]
     }
@@ -82,6 +84,22 @@ public final class FastSearchEngine {
         invalidateQueryCache()
     }
 
+    /// Incrementally updates tags for a single item.
+    public func setTags(id: UUID, tags: [String]) {
+        guard let idx = entries.firstIndex(where: { $0.item.id == id }) else { return }
+        entries[idx].item.tags = tags
+        entries[idx].tagsBytes = tags.isEmpty ? [] : Array(tags.joined(separator: "\n").lowercased().utf8)
+        invalidateQueryCache()
+    }
+
+    /// Incrementally updates recognized OCR text for a single item so images become searchable immediately.
+    public func setOCRText(id: UUID, text: String?) {
+        guard let idx = entries.firstIndex(where: { $0.item.id == id }) else { return }
+        entries[idx].item.ocrText = text
+        entries[idx].ocrBytes = text.map { Array($0.lowercased().utf8) } ?? []
+        invalidateQueryCache()
+    }
+
     /// Incrementally removes one item with zero re-encoding.
     public func remove(id: UUID) {
         entries.removeAll { $0.item.id == id }
@@ -101,13 +119,15 @@ public final class FastSearchEngine {
     public func search(
         query: String = "",
         filter: ClipboardFilter = .all,
+        selectedTag: String? = nil,
         limit: Int = 500
     ) -> [ClipboardItem] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeTagLower = selectedTag?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         // Fast path: no search query — entries are already maintained in exact sorted order
         if trimmed.isEmpty {
-            if filter == .all {
+            if filter == .all && (activeTagLower == nil || activeTagLower?.isEmpty == true) {
                 let count = min(limit, entries.count)
                 var out: [ClipboardItem] = []
                 out.reserveCapacity(count)
@@ -119,7 +139,7 @@ public final class FastSearchEngine {
             var out: [ClipboardItem] = []
             out.reserveCapacity(min(limit, entries.count))
             for entry in entries {
-                if matchesFilter(entry.item, filter: filter) {
+                if matchesFilter(entry.item, filter: filter) && matchesTag(entry.item, tagLower: activeTagLower) {
                     out.append(entry.item)
                     if out.count >= limit { break }
                 }
@@ -132,6 +152,7 @@ public final class FastSearchEngine {
         struct ParsedToken {
             let bytes: [UInt8]
             let sourceOnly: Bool
+            let tagOnly: Bool
             let isASCII: Bool
         }
 
@@ -142,23 +163,30 @@ public final class FastSearchEngine {
                     let stripped = rawSub.dropFirst()
                     guard !stripped.isEmpty else { return nil }
                     let bytes = Array(stripped.utf8)
-                    return ParsedToken(bytes: bytes, sourceOnly: true, isASCII: Self.isPureASCII(bytes))
+                    return ParsedToken(bytes: bytes, sourceOnly: true, tagOnly: false, isASCII: Self.isPureASCII(bytes))
+                }
+                if rawSub.hasPrefix("#") && rawSub.count > 1 {
+                    let stripped = rawSub.dropFirst()
+                    let bytes = Array(stripped.utf8)
+                    return ParsedToken(bytes: bytes, sourceOnly: false, tagOnly: true, isASCII: Self.isPureASCII(bytes))
                 }
                 let bytes = Array(rawSub.utf8)
-                return ParsedToken(bytes: bytes, sourceOnly: false, isASCII: Self.isPureASCII(bytes))
+                return ParsedToken(bytes: bytes, sourceOnly: false, tagOnly: false, isASCII: Self.isPureASCII(bytes))
             }
 
         guard !tokens.isEmpty else {
-            return search(query: "", filter: filter, limit: limit)
+            return search(query: "", filter: filter, selectedTag: selectedTag, limit: limit)
         }
 
         // Incremental narrowing: if user extended the previous query on the same filter & generation,
         // scan only previously matched candidate indices (often 5-20 items instead of 1,000!).
         let canNarrow = (lastCacheGeneration == mutationGeneration)
             && (lastFilter == filter)
+            && (activeTagLower == nil || activeTagLower?.isEmpty == true)
             && !lastQueryLower.isEmpty
             && queryLower.hasPrefix(lastQueryLower)
             && !queryLower.contains("@") // `@` token boundaries can change meaning while typing
+            && !queryLower.contains("#")
 
         var scored: [(index: Int, isPinned: Bool, lastUsedAt: TimeInterval, score: Int)] = []
         scored.reserveCapacity(canNarrow ? max(8, lastMatchedIndices.count) : 64)
@@ -166,12 +194,17 @@ public final class FastSearchEngine {
         entries.withUnsafeBufferPointer { buf in
             let evaluateIndex: (Int) -> Void = { idx in
                 let entry = buf[idx]
-                guard self.matchesFilter(entry.item, filter: filter) else { return }
+                guard self.matchesFilter(entry.item, filter: filter),
+                      self.matchesTag(entry.item, tagLower: activeTagLower) else { return }
                 var totalScore = 0
 
                 for token in tokens {
                     var tokenScore = 0
-                    if token.sourceOnly {
+                    if token.tagOnly {
+                        if !entry.tagsBytes.isEmpty && Self.containsBytesSIMD(entry.tagsBytes, needle: token.bytes) {
+                            tokenScore = 88
+                        }
+                    } else if token.sourceOnly {
                         if Self.hasPrefixBytes(entry.sourceBytes, prefix: token.bytes) {
                             tokenScore = 90
                         } else if Self.containsBytesSIMD(entry.sourceBytes, needle: token.bytes) {
@@ -189,6 +222,14 @@ public final class FastSearchEngine {
 
                         if tokenScore == 0, Self.containsBytesSIMD(entry.textBytes, needle: token.bytes) {
                             tokenScore = 55
+                        }
+
+                        if tokenScore == 0, !entry.ocrBytes.isEmpty, Self.containsBytesSIMD(entry.ocrBytes, needle: token.bytes) {
+                            tokenScore = 54
+                        }
+
+                        if tokenScore == 0, !entry.tagsBytes.isEmpty, Self.containsBytesSIMD(entry.tagsBytes, needle: token.bytes) {
+                            tokenScore = 60
                         }
 
                         // Chinese Pinyin & initials match (ASCII queries like "jtb" or "jiantieban" -> "剪贴板")
@@ -314,6 +355,10 @@ public final class FastSearchEngine {
         let filesBytes = item.fileURLs.isEmpty
             ? []
             : Array(item.fileURLs.joined(separator: "\n").lowercased().utf8)
+        let tagsBytes = item.tags.isEmpty
+            ? []
+            : Array(item.tags.joined(separator: "\n").lowercased().utf8)
+        let ocrBytes = item.ocrText.map { Array($0.lowercased().utf8) } ?? []
 
         let (pinyinFull, pinyinInitials) = Self.extractPinyinBytesIfCJK(preview)
 
@@ -323,6 +368,8 @@ public final class FastSearchEngine {
             textBytes: textBytes,
             sourceBytes: sourceBytes,
             filesBytes: filesBytes,
+            tagsBytes: tagsBytes,
+            ocrBytes: ocrBytes,
             pinyinFullBytes: pinyinFull,
             pinyinInitialsBytes: pinyinInitials
         )
@@ -375,6 +422,12 @@ public final class FastSearchEngine {
             return entry.item.lastUsedAt >= existing.item.lastUsedAt
         } ?? entries.endIndex
         entries.insert(entry, at: insertIndex)
+    }
+
+    @inline(__always)
+    private func matchesTag(_ item: ClipboardItem, tagLower: String?) -> Bool {
+        guard let tagLower, !tagLower.isEmpty else { return true }
+        return item.tags.contains { $0.lowercased() == tagLower }
     }
 
     @inline(__always)

@@ -4,21 +4,30 @@ import Foundation
 import TinyClipboardCore
 
 @MainActor
-public final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let activateNotificationName = Notification.Name("com.clipo.app.activate")
     private static let settingsNotificationName = Notification.Name("com.clipo.app.openSettings")
 
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
     private var areaScreenshotMenuItem: NSMenuItem?
+    private var delayedScreenshotMenuItem: NSMenuItem?
     private var scrollScreenshotMenuItem: NSMenuItem?
+    private var annotationHistoryMenuItem: NSMenuItem?
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
     private var toggleOrbFloatsMenuItem: NSMenuItem?
+    private var toggleFloatsVisMenuItem: NSMenuItem?
+    private var disableClickThroughMenuItem: NSMenuItem?
     private var closeFloatsMenuItem: NSMenuItem?
+    private var pasteQueueMenuItem: NSMenuItem?
     private var lanSyncMenuItem: NSMenuItem?
     private var sendFileToPhoneMenuItem: NSMenuItem?
     private var sendClipboardToPhoneMenuItem: NSMenuItem?
     private var pauseMenuItem: NSMenuItem?
+    private var pause15mMenuItem: NSMenuItem?
+    private var pause1hMenuItem: NSMenuItem?
+    private var toggleHotkeysPauseMenuItem: NSMenuItem?
+    private var diagnosticsMenuItem: NSMenuItem?
     private var settingsMenuItem: NSMenuItem?
     private var clearMenuItem: NSMenuItem?
     private var quitMenuItem: NSMenuItem?
@@ -26,6 +35,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var settings: AppSettings!
     private var database: DatabaseManager!
     private var imageStore: ImageStore!
+    private var annotationHistoryStore: AnnotationHistoryStore!
+    private var widgetSnapshotStore: WidgetSnapshotStore!
     private var monitor: ClipboardMonitor!
     private var pasteService: PasteService!
     private var hotkeyManager: HotkeyManager!
@@ -106,6 +117,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.settings = AppSettings()
             self.database = try DatabaseManager(databaseURL: dbURL)
             self.imageStore = try ImageStore(baseDirectory: dataDir)
+            self.annotationHistoryStore = try AnnotationHistoryStore(baseDirectory: dataDir, maxEntries: 20)
+            self.widgetSnapshotStore = WidgetSnapshotStore(
+                snapshotURL: dataDir.appendingPathComponent("widget_snapshot.json")
+            )
             self.pasteService = PasteService(imageStore: imageStore, settings: settings)
             self.monitor = ClipboardMonitor(
                 database: database,
@@ -118,7 +133,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 settings: settings,
                 database: database,
                 imageStore: imageStore,
-                pasteService: pasteService
+                pasteService: pasteService,
+                widgetSnapshotStore: widgetSnapshotStore,
+                annotationHistoryStore: annotationHistoryStore
             )
             self.floatingCardManager = FloatingCardManager(
                 settings: settings,
@@ -133,6 +150,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             self.floatingCardManager.onDropFallbackItem = { [weak self] item, mouseLocation in
                 self?.store.dropFallbackPasteFromFloatingCard(item, atMouseLocation: mouseLocation)
             }
+            self.floatingCardManager.onExtractOCRItem = { [weak self] item in
+                self?.store.extractTextOCR(for: item)
+            }
             self.floatingCardManager.onCountChanged = { [weak self] _ in
                 self?.refreshLocalizedMenuTitles()
             }
@@ -143,8 +163,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                 imageStore: imageStore,
                 store: store,
                 monitor: monitor,
-                floatingCardManager: floatingCardManager
+                floatingCardManager: floatingCardManager,
+                annotationHistoryStore: annotationHistoryStore
             )
+            DiagnosticLog.shared.record("App", "Clipo initialized (channel=\(BuildChannel.isAppStore ? "appstore" : "direct"))")
 
             settings.launchAtLogin = launchAtLoginService.isEnabled
 
@@ -258,12 +280,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(shotItem)
         self.areaScreenshotMenuItem = shotItem
 
+        let delayedShotItem = NSMenuItem(title: "", action: #selector(startDelayedScreenshotAction), keyEquivalent: "")
+        delayedShotItem.target = self
+        menu.addItem(delayedShotItem)
+        self.delayedScreenshotMenuItem = delayedShotItem
+
         let scrollShotItem = NSMenuItem(title: "", action: #selector(startScrollScreenshotAction), keyEquivalent: "")
         scrollShotItem.target = self
         menu.addItem(scrollShotItem)
         self.scrollScreenshotMenuItem = scrollShotItem
 
+        let annHistItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        annHistItem.submenu = NSMenu()
+        menu.addItem(annHistItem)
+        self.annotationHistoryMenuItem = annHistItem
+
         menu.addItem(.separator())
+
+        let pasteQueueItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        pasteQueueItem.submenu = NSMenu()
+        pasteQueueItem.isHidden = true
+        menu.addItem(pasteQueueItem)
+        self.pasteQueueMenuItem = pasteQueueItem
 
         let uniformArrangeItem = NSMenuItem(title: "", action: #selector(uniformArrangeFloatsAction), keyEquivalent: "")
         uniformArrangeItem.target = self
@@ -277,6 +315,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(toggleOrbItem)
         self.toggleOrbFloatsMenuItem = toggleOrbItem
 
+        let toggleVisItem = NSMenuItem(title: "", action: #selector(toggleFloatsVisibilityAction), keyEquivalent: "")
+        toggleVisItem.target = self
+        toggleVisItem.isHidden = true
+        menu.addItem(toggleVisItem)
+        self.toggleFloatsVisMenuItem = toggleVisItem
+
+        let disableCTItem = NSMenuItem(title: "", action: #selector(disableClickThroughAllAction), keyEquivalent: "")
+        disableCTItem.target = self
+        disableCTItem.isHidden = true
+        menu.addItem(disableCTItem)
+        self.disableClickThroughMenuItem = disableCTItem
+
         let closeFloatsItem = NSMenuItem(title: "", action: #selector(closeAllFloatsAction), keyEquivalent: "")
         closeFloatsItem.target = self
         closeFloatsItem.isHidden = true
@@ -287,6 +337,21 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         pauseItem.target = self
         menu.addItem(pauseItem)
         self.pauseMenuItem = pauseItem
+
+        let pause15mItem = NSMenuItem(title: "", action: #selector(pause15mAction), keyEquivalent: "")
+        pause15mItem.target = self
+        menu.addItem(pause15mItem)
+        self.pause15mMenuItem = pause15mItem
+
+        let pause1hItem = NSMenuItem(title: "", action: #selector(pause1hAction), keyEquivalent: "")
+        pause1hItem.target = self
+        menu.addItem(pause1hItem)
+        self.pause1hMenuItem = pause1hItem
+
+        let hkPauseItem = NSMenuItem(title: "", action: #selector(toggleHotkeysPauseAction), keyEquivalent: "")
+        hkPauseItem.target = self
+        menu.addItem(hkPauseItem)
+        self.toggleHotkeysPauseMenuItem = hkPauseItem
 
         let lanSyncItem = NSMenuItem(title: "", action: #selector(toggleLanSyncAction), keyEquivalent: "")
         lanSyncItem.target = self
@@ -312,6 +377,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(settingsItem)
         self.settingsMenuItem = settingsItem
 
+        let diagItem = NSMenuItem(title: "", action: #selector(exportDiagnosticsAction), keyEquivalent: "")
+        diagItem.target = self
+        menu.addItem(diagItem)
+        self.diagnosticsMenuItem = diagItem
+
         let clearItem = NSMenuItem(title: "", action: #selector(clearUnpinnedAction), keyEquivalent: "")
         clearItem.target = self
         menu.addItem(clearItem)
@@ -324,8 +394,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(quitItem)
         self.quitMenuItem = quitItem
 
+        menu.delegate = self
         item.menu = menu
         self.statusItem = item
+        refreshLocalizedMenuTitles()
+    }
+
+    public func menuWillOpen(_ menu: NSMenu) {
+        _ = settings.checkAndRefreshPauseState()
         refreshLocalizedMenuTitles()
     }
 
@@ -333,7 +409,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
         areaScreenshotMenuItem?.title = L10n.format("menu.screenshot_with_key", language: lang, settings.screenshotHotkey.displayString)
+        delayedScreenshotMenuItem?.title = L10n.format("menu.area_screenshot_delayed", language: lang, 3)
         scrollScreenshotMenuItem?.title = L10n.format("menu.scroll_screenshot_with_key", language: lang, settings.scrollScreenshotHotkey.displayString)
+        rebuildAnnotationHistorySubmenu(lang: lang)
+        rebuildPasteQueueSubmenu(lang: lang)
         let floatCount = floatingCardManager?.openCount ?? 0
         let collapsed = floatingCardManager?.isCollapsedToOrb ?? false
         uniformArrangeFloatsMenuItem?.title = L10n.string("menu.uniform_arrange_floats", language: lang)
@@ -342,12 +421,26 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             ? L10n.format("menu.restore_floats", language: lang, floatCount)
             : L10n.string("menu.minimize_floats", language: lang)
         toggleOrbFloatsMenuItem?.isHidden = (floatCount == 0)
+        toggleFloatsVisMenuItem?.title = L10n.format("menu.toggle_floats_visibility", language: lang, settings.floatingCardHideHotkey.displayString)
+        toggleFloatsVisMenuItem?.isHidden = (floatCount == 0)
+        disableClickThroughMenuItem?.title = L10n.string("card.click_through_off", language: lang)
+        disableClickThroughMenuItem?.isHidden = !(floatingCardManager?.hasClickThroughCards ?? false)
         closeFloatsMenuItem?.title = L10n.format("menu.close_floats", language: lang, floatCount)
         closeFloatsMenuItem?.isHidden = (floatCount == 0)
         pauseMenuItem?.title = L10n.string(
             settings.isMonitoringPaused ? "menu.resume" : "menu.pause",
             language: lang
         )
+        pause15mMenuItem?.title = L10n.string("menu.pause_15m", language: lang)
+        pause15mMenuItem?.isHidden = settings.isMonitoringPaused
+        pause1hMenuItem?.title = L10n.string("menu.pause_1h", language: lang)
+        pause1hMenuItem?.isHidden = settings.isMonitoringPaused
+        toggleHotkeysPauseMenuItem?.title = L10n.format(
+            settings.hotkeysTemporarilyPaused ? "menu.hotkeys_paused" : "menu.hotkeys_active",
+            language: lang,
+            settings.hotkeyPauseToggle.displayString
+        )
+        diagnosticsMenuItem?.title = L10n.string("menu.export_diagnostics", language: lang)
         if settings.lanSyncEnabled {
             let onlineCount = lanSyncServer?.connectedDevices.count ?? 0
             lanSyncMenuItem?.title = onlineCount > 0
@@ -377,6 +470,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         _ = hotkeyManager.registerAction(.scrollScreenshot, config: settings.scrollScreenshotHotkey) { [weak self] in
             self?.screenshotCoordinator.startScrollScreenshot()
+        }
+        _ = hotkeyManager.registerAction(.toggleFloatingCards, config: settings.floatingCardHideHotkey) { [weak self] in
+            self?.floatingCardManager.toggleAllVisibility()
+        }
+        _ = hotkeyManager.registerAction(.toggleHotkeysPause, config: settings.hotkeyPauseToggle) { [weak self] in
+            self?.toggleHotkeysPauseAction()
         }
     }
 
@@ -481,8 +580,102 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         screenshotCoordinator.startAreaScreenshot()
     }
 
+    @objc private func startDelayedScreenshotAction() {
+        screenshotCoordinator.startAreaScreenshot(delaySeconds: 3)
+    }
+
     @objc private func startScrollScreenshotAction() {
         screenshotCoordinator.startScrollScreenshot()
+    }
+
+    @objc private func toggleFloatsVisibilityAction() {
+        floatingCardManager.toggleAllVisibility()
+    }
+
+    @objc private func disableClickThroughAllAction() {
+        floatingCardManager.disableClickThroughForAll()
+    }
+
+    @objc private func pause15mAction() {
+        settings.pauseCapture(for: 900)
+    }
+
+    @objc private func pause1hAction() {
+        settings.pauseCapture(for: 3600)
+    }
+
+    @objc private func toggleHotkeysPauseAction() {
+        settings.hotkeysTemporarilyPaused.toggle()
+        hotkeyManager.isTemporarilyPaused = settings.hotkeysTemporarilyPaused
+        refreshLocalizedMenuTitles()
+    }
+
+    @objc private func exportDiagnosticsAction() {
+        let report = store.buildDiagnosticsReport()
+        guard let data = try? report.toJSONData() else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.json]
+        savePanel.nameFieldStringValue = "Clipo-Diagnostics-\(Int(Date().timeIntervalSince1970)).json"
+        savePanel.canCreateDirectories = true
+        if savePanel.runModal() == .OK, let dest = savePanel.url {
+            try? data.write(to: dest, options: .atomic)
+        }
+    }
+
+    @objc private func openAnnotationHistoryAction(_ sender: NSMenuItem) {
+        guard let idStr = sender.representedObject as? String,
+              let id = UUID(uuidString: idStr),
+              let entry = annotationHistoryStore?.listEntries().first(where: { $0.id == id }) else { return }
+        screenshotCoordinator.openAnnotationHistoryEntry(entry)
+    }
+
+    @objc private func pasteNextQueueAction() {
+        store.pasteNextFromQueue()
+    }
+
+    @objc private func clearQueueAction() {
+        store.clearPasteQueue()
+    }
+
+    private func rebuildAnnotationHistorySubmenu(lang: ResolvedLanguage) {
+        guard let menuItem = annotationHistoryMenuItem, let submenu = menuItem.submenu else { return }
+        menuItem.title = L10n.string("menu.annotation_history", language: lang)
+        submenu.removeAllItems()
+        let entries = annotationHistoryStore?.listEntries() ?? []
+        if entries.isEmpty {
+            let empty = NSMenuItem(title: L10n.string("menu.annotation_history_empty", language: lang), action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            submenu.addItem(empty)
+            return
+        }
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm"
+        for entry in entries.prefix(10) {
+            let item = NSMenuItem(
+                title: "\(entry.title) (\(entry.annotations.count) · \(df.string(from: entry.updatedAt)))",
+                action: #selector(openAnnotationHistoryAction(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = entry.id.uuidString
+            submenu.addItem(item)
+        }
+    }
+
+    private func rebuildPasteQueueSubmenu(lang: ResolvedLanguage) {
+        guard let menuItem = pasteQueueMenuItem, let submenu = menuItem.submenu else { return }
+        let count = store?.pasteQueue.count ?? 0
+        menuItem.isHidden = (count == 0)
+        guard count > 0 else { return }
+        menuItem.title = L10n.format("menu.paste_queue", language: lang, count)
+        submenu.removeAllItems()
+        let nextItem = NSMenuItem(title: L10n.string("menu.paste_queue_next", language: lang), action: #selector(pasteNextQueueAction), keyEquivalent: "")
+        nextItem.target = self
+        submenu.addItem(nextItem)
+        let clearItem = NSMenuItem(title: L10n.string("menu.paste_queue_clear", language: lang), action: #selector(clearQueueAction), keyEquivalent: "")
+        clearItem.target = self
+        submenu.addItem(clearItem)
     }
 
     @objc private func uniformArrangeFloatsAction() {

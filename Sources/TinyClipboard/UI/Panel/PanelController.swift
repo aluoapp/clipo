@@ -5,9 +5,12 @@ import SwiftUI
 public final class PanelController: NSObject, NSWindowDelegate {
     public static let panelSize = NSSize(width: 780, height: 620)
 
-    private let panel: FloatingPanel
+    private var panel: FloatingPanel
+    private let hostingView: NSHostingView<AnyView>
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
+    private var idleTrimWorkItem: DispatchWorkItem?
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
 
     public private(set) var previousApp: NSRunningApplication?
     public var onShow: (() -> Void)?
@@ -25,17 +28,21 @@ public final class PanelController: NSObject, NSWindowDelegate {
     public init<Content: View>(rootView: Content) {
         let initialRect = NSRect(origin: .zero, size: Self.panelSize)
         self.panel = FloatingPanel(contentRect: initialRect)
+        let host = NSHostingView(rootView: AnyView(rootView))
+        host.wantsLayer = true
+        host.layer?.cornerRadius = 14
+        host.layer?.masksToBounds = true
+        self.hostingView = host
         super.init()
 
-        let hostingView = NSHostingView(rootView: rootView)
-        hostingView.wantsLayer = true
-        hostingView.layer?.cornerRadius = 14
-        hostingView.layer?.masksToBounds = true
-        panel.contentView = hostingView
+        panel.contentView = host
         panel.delegate = self
+        installMemoryPressureMonitor()
     }
 
     deinit {
+        idleTrimWorkItem?.cancel()
+        memoryPressureSource?.cancel()
         if let globalClickMonitor {
             NSEvent.removeMonitor(globalClickMonitor)
         }
@@ -45,7 +52,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
     }
 
     public func toggle() {
-        if panel.isVisible {
+        if panel.isVisible && panel.isOnActiveSpace {
             hide(restorePreviousApp: true)
         } else {
             show()
@@ -53,6 +60,14 @@ public final class PanelController: NSObject, NSWindowDelegate {
     }
 
     public func show() {
+        idleTrimWorkItem?.cancel()
+        idleTrimWorkItem = nil
+
+        // Guard against macOS Space drift: if the panel got stranded on another Space, rebuild it.
+        if !panel.isOnActiveSpace {
+            rebuildPanelOnCurrentSpace()
+        }
+
         let currentFront = NSWorkspace.shared.frontmostApplication
         if currentFront?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousApp = currentFront
@@ -81,6 +96,7 @@ public final class PanelController: NSObject, NSWindowDelegate {
         removeMonitors()
         panel.orderOut(nil)
         AppIconCache.shared.evictPreviewCache()
+        scheduleIdleMemoryTrim()
         onHide?()
 
         // Only reactivate previousApp if TinyClipboard somehow became the active app
@@ -90,6 +106,39 @@ public final class PanelController: NSObject, NSWindowDelegate {
            !previousApp.isTerminated {
             previousApp.activate(options: [])
         }
+    }
+
+    private func rebuildPanelOnCurrentSpace() {
+        let currentFrame = panel.frame
+        panel.delegate = nil
+        panel.orderOut(nil)
+        panel.contentView = nil
+        panel.close()
+
+        let fresh = FloatingPanel(contentRect: currentFrame)
+        fresh.contentView = hostingView
+        fresh.delegate = self
+        self.panel = fresh
+    }
+
+    private func scheduleIdleMemoryTrim() {
+        idleTrimWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.panel.isVisible else { return }
+            AppIconCache.shared.clearImageCaches()
+        }
+        idleTrimWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90.0, execute: work)
+    }
+
+    private func installMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, !self.panel.isVisible else { return }
+            AppIconCache.shared.clearImageCaches()
+        }
+        source.resume()
+        self.memoryPressureSource = source
     }
 
     public func windowDidResignKey(_ notification: Notification) {

@@ -55,6 +55,10 @@ public struct HotkeyConfig: Codable, Equatable, Sendable {
         ("⌃ ⌥ V", HotkeyConfig(keyCode: 9, carbonModifiers: controlMask | optionMask))
     ]
 
+    /// Default screenshot shortcut: Option + A (kVK_ANSI_A = 0)
+    public static let defaultFloatingCardHide = HotkeyConfig(keyCode: 4, carbonModifiers: controlMask | optionMask) // ⌃⌥H
+    public static let defaultHotkeyPauseToggle = HotkeyConfig(keyCode: 35, carbonModifiers: controlMask | optionMask) // ⌃⌥P
+
     public var keyCode: UInt32
     public var carbonModifiers: UInt32
 
@@ -153,6 +157,40 @@ public final class AppSettings: ObservableObject {
         static let screenshotAutoCopyToClipboard = "tc.screenshot.autoCopy"
         static let screenshotAutoSaveEnabled = "tc.screenshot.autoSaveEnabled"
         static let screenshotSaveDirectories = "tc.screenshot.saveDirectories"
+        static let skipsUniversalClipboard = "tc.skipsUniversalClipboard"
+        static let capturePausedUntil = "tc.capturePausedUntil"
+        static let floatingCardHideHotkeyKeyCode = "tc.floatingCard.hideHotkeyKeyCode"
+        static let floatingCardHideHotkeyModifiers = "tc.floatingCard.hideHotkeyModifiers"
+        static let hotkeyPauseToggleKeyCode = "tc.hotkeyPauseToggle.keyCode"
+        static let hotkeyPauseToggleModifiers = "tc.hotkeyPauseToggle.modifiers"
+        static let customTags = "tc.customTags"
+        static let screenshotDelaySeconds = "tc.screenshot.delaySeconds"
+        static let screenshotExportFormat = "tc.screenshot.exportFormat"
+        static let screenshotExportQuality = "tc.screenshot.exportQuality"
+    }
+
+    public enum ScreenshotExportFormat: String, CaseIterable, Codable, Identifiable, Sendable {
+        case png
+        case heic
+        case jpeg
+
+        public var id: String { rawValue }
+
+        public var fileExtension: String {
+            switch self {
+            case .png: return "png"
+            case .heic: return "heic"
+            case .jpeg: return "jpg"
+            }
+        }
+
+        public var displayName: String {
+            switch self {
+            case .png: return "PNG"
+            case .heic: return "HEIC"
+            case .jpeg: return "JPEG"
+            }
+        }
     }
 
     private let defaults: UserDefaults
@@ -197,7 +235,59 @@ public final class AppSettings: ObservableObject {
     }
 
     @Published public var isMonitoringPaused: Bool {
-        didSet { defaults.set(isMonitoringPaused, forKey: Keys.isMonitoringPaused) }
+        didSet {
+            defaults.set(isMonitoringPaused, forKey: Keys.isMonitoringPaused)
+            if !isMonitoringPaused && capturePausedUntil != nil {
+                capturePausedUntil = nil
+            }
+        }
+    }
+
+    /// Optional deadline for timed pause. Nil means indefinite (or not paused).
+    @Published public var capturePausedUntil: Date? {
+        didSet {
+            if let date = capturePausedUntil {
+                defaults.set(date.timeIntervalSince1970, forKey: Keys.capturePausedUntil)
+            } else {
+                defaults.removeObject(forKey: Keys.capturePausedUntil)
+            }
+        }
+    }
+
+    @Published public var skipsUniversalClipboard: Bool {
+        didSet { defaults.set(skipsUniversalClipboard, forKey: Keys.skipsUniversalClipboard) }
+    }
+
+    @Published public var floatingCardHideHotkey: HotkeyConfig {
+        didSet {
+            defaults.set(Int(floatingCardHideHotkey.keyCode), forKey: Keys.floatingCardHideHotkeyKeyCode)
+            defaults.set(Int(floatingCardHideHotkey.carbonModifiers), forKey: Keys.floatingCardHideHotkeyModifiers)
+        }
+    }
+
+    @Published public var hotkeyPauseToggle: HotkeyConfig {
+        didSet {
+            defaults.set(Int(hotkeyPauseToggle.keyCode), forKey: Keys.hotkeyPauseToggleKeyCode)
+            defaults.set(Int(hotkeyPauseToggle.carbonModifiers), forKey: Keys.hotkeyPauseToggleModifiers)
+        }
+    }
+
+    @Published public var hotkeysTemporarilyPaused: Bool = false
+
+    @Published public var customTags: [String] {
+        didSet { defaults.set(customTags, forKey: Keys.customTags) }
+    }
+
+    @Published public var screenshotDelaySeconds: Int {
+        didSet { defaults.set(max(0, min(10, screenshotDelaySeconds)), forKey: Keys.screenshotDelaySeconds) }
+    }
+
+    @Published public var screenshotExportFormat: ScreenshotExportFormat {
+        didSet { defaults.set(screenshotExportFormat.rawValue, forKey: Keys.screenshotExportFormat) }
+    }
+
+    @Published public var screenshotExportQuality: Double {
+        didSet { defaults.set(min(1.0, max(0.3, screenshotExportQuality)), forKey: Keys.screenshotExportQuality) }
     }
 
     @Published public var launchAtLogin: Bool {
@@ -399,6 +489,60 @@ public final class AppSettings: ObservableObject {
         self.plainTextByDefault = defaults.bool(forKey: Keys.plainTextByDefault)
         self.singleClickToPaste = defaults.bool(forKey: Keys.singleClickToPaste)
         self.isMonitoringPaused = defaults.bool(forKey: Keys.isMonitoringPaused)
+        if defaults.object(forKey: Keys.capturePausedUntil) != nil {
+            let ts = defaults.double(forKey: Keys.capturePausedUntil)
+            let deadline = Date(timeIntervalSince1970: ts)
+            if deadline > Date() {
+                self.capturePausedUntil = deadline
+                self.isMonitoringPaused = true
+            } else {
+                self.capturePausedUntil = nil
+                self.isMonitoringPaused = false
+                defaults.removeObject(forKey: Keys.capturePausedUntil)
+            }
+        } else {
+            self.capturePausedUntil = nil
+        }
+        self.skipsUniversalClipboard = defaults.bool(forKey: Keys.skipsUniversalClipboard)
+
+        if defaults.object(forKey: Keys.floatingCardHideHotkeyKeyCode) != nil,
+           defaults.object(forKey: Keys.floatingCardHideHotkeyModifiers) != nil {
+            let code = UInt32(max(0, defaults.integer(forKey: Keys.floatingCardHideHotkeyKeyCode)))
+            let mods = UInt32(max(0, defaults.integer(forKey: Keys.floatingCardHideHotkeyModifiers)))
+            let candidate = HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            self.floatingCardHideHotkey = (mods == 0 || candidate.isReservedSystemShortcut) ? .defaultFloatingCardHide : candidate
+        } else {
+            self.floatingCardHideHotkey = .defaultFloatingCardHide
+        }
+
+        if defaults.object(forKey: Keys.hotkeyPauseToggleKeyCode) != nil,
+           defaults.object(forKey: Keys.hotkeyPauseToggleModifiers) != nil {
+            let code = UInt32(max(0, defaults.integer(forKey: Keys.hotkeyPauseToggleKeyCode)))
+            let mods = UInt32(max(0, defaults.integer(forKey: Keys.hotkeyPauseToggleModifiers)))
+            let candidate = HotkeyConfig(keyCode: code, carbonModifiers: mods)
+            self.hotkeyPauseToggle = (mods == 0 || candidate.isReservedSystemShortcut) ? .defaultHotkeyPauseToggle : candidate
+        } else {
+            self.hotkeyPauseToggle = .defaultHotkeyPauseToggle
+        }
+
+        if let storedTags = defaults.stringArray(forKey: Keys.customTags) {
+            self.customTags = storedTags
+        } else {
+            self.customTags = []
+        }
+
+        self.screenshotDelaySeconds = max(0, min(10, defaults.integer(forKey: Keys.screenshotDelaySeconds)))
+        if let rawFmt = defaults.string(forKey: Keys.screenshotExportFormat),
+           let fmt = ScreenshotExportFormat(rawValue: rawFmt) {
+            self.screenshotExportFormat = fmt
+        } else {
+            self.screenshotExportFormat = .png
+        }
+        if defaults.object(forKey: Keys.screenshotExportQuality) != nil {
+            self.screenshotExportQuality = min(1.0, max(0.3, defaults.double(forKey: Keys.screenshotExportQuality)))
+        } else {
+            self.screenshotExportQuality = 0.88
+        }
         self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
 
         if let rawPalette = defaults.string(forKey: Keys.floatingCardPalette),
@@ -628,6 +772,52 @@ public final class AppSettings: ObservableObject {
 
     public func resetScrollScreenshotHotkey() {
         scrollScreenshotHotkey = .defaultScrollScreenshot
+    }
+
+    public func resetFloatingCardHideHotkey() {
+        floatingCardHideHotkey = .defaultFloatingCardHide
+    }
+
+    public func resetHotkeyPauseToggle() {
+        hotkeyPauseToggle = .defaultHotkeyPauseToggle
+    }
+
+    /// Pauses clipboard monitoring for `duration` seconds, or indefinitely when `duration == nil`.
+    public func pauseCapture(for duration: TimeInterval?, now: Date = Date()) {
+        if let duration, duration > 0 {
+            capturePausedUntil = now.addingTimeInterval(duration)
+        } else {
+            capturePausedUntil = nil
+        }
+        isMonitoringPaused = true
+    }
+
+    public func resumeCapture() {
+        capturePausedUntil = nil
+        isMonitoringPaused = false
+    }
+
+    /// Returns true if monitoring is currently paused, automatically clearing expired timed pauses.
+    public func checkAndRefreshPauseState(now: Date = Date()) -> Bool {
+        guard isMonitoringPaused else { return false }
+        if let deadline = capturePausedUntil, now >= deadline {
+            capturePausedUntil = nil
+            isMonitoringPaused = false
+            return false
+        }
+        return true
+    }
+
+    public func addCustomTag(_ tag: String) {
+        let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        if !customTags.contains(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+            customTags.append(cleaned)
+        }
+    }
+
+    public func removeCustomTag(_ tag: String) {
+        customTags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
     }
 
     // MARK: - Screenshot Auto-Save Directories

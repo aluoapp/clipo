@@ -75,9 +75,9 @@ public final class ScrollingCaptureController {
 
         // Capture loop using ScreenCaptureKit session on macOS 14+ (low overhead)
         captureTask = Task { @MainActor [weak self] in
-            // Wait 1–2 VSync frames (~75ms) so WindowServer finishes removing the selection overlay
+            // Wait for actual VSync refresh cycles so WindowServer finishes retiring the selection overlay
             // before grabbing Frame 0 (prevents the selection overlay's orange dashed rect from leaking in).
-            try? await Task.sleep(nanoseconds: 75_000_000)
+            await DisplayRefreshWaiter.wait(frames: 2, timeoutMs: 110)
             guard let self, !Task.isCancelled else { return }
 
             var session: Any?

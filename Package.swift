@@ -31,7 +31,11 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Network"),
                 .linkedFramework("CoreImage"),
-                .linkedFramework("ScreenCaptureKit")
+                .linkedFramework("ScreenCaptureKit"),
+                .linkedFramework("Vision"),
+                .linkedFramework("QuartzCore"),
+                .linkedFramework("CoreVideo"),
+                .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "_Translation_SwiftUI"])
             ]
         ),
         .executableTarget(

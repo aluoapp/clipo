@@ -21,6 +21,9 @@ public final class ScreenshotOverlayController {
     public var onFinishCopy: ((CGImage) -> Void)?
     public var onFinishPin: ((CGImage) -> Void)?
     public var onFinishSave: ((CGImage) -> Void)?
+    public var onOCRImage: ((CGImage) -> Void)?
+    public var onQRImage: ((CGImage) -> Void)?
+    public var onSaveAnnotationProject: ((UUID, String, CGImage, [AnnotationItem]) -> Void)?
     public var onStartScrollCapture: ((CGRect) -> Void)?
     public var onCopyColorHex: ((String) -> Void)?
 
@@ -104,6 +107,17 @@ public final class ScreenshotOverlayController {
                     self?.cancel()
                     self?.onFinishSave?(img)
                 },
+                onOCRImage: { [weak self] img in
+                    self?.cancel()
+                    self?.onOCRImage?(img)
+                },
+                onQRImage: { [weak self] img in
+                    self?.cancel()
+                    self?.onQRImage?(img)
+                },
+                onSaveAnnotationProject: { [weak self] id, title, base, anns in
+                    self?.onSaveAnnotationProject?(id, title, base, anns)
+                },
                 onStartScroll: { [weak self] appKitRect in
                     self?.cancel()
                     self?.onStartScrollCapture?(appKitRect)
@@ -159,6 +173,10 @@ public final class ScreenshotOverlayController {
     }
 }
 
+private final class FirstClickToolbarHostingView: NSHostingView<AnyView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 private final class ScreenshotOverlayWindow: NSPanel {
     init(contentRect: NSRect, screen: NSScreen) {
         super.init(
@@ -210,8 +228,33 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
     private let onCopyImage: (CGImage) -> Void
     private let onPinImage: (CGImage) -> Void
     private let onSaveImage: (CGImage) -> Void
+    private let onOCRImage: (CGImage) -> Void
+    private let onQRImage: (CGImage) -> Void
+    private let onSaveAnnotationProject: (UUID, String, CGImage, [AnnotationItem]) -> Void
     private let onStartScroll: (CGRect) -> Void
     private let onCopyColorHex: (String) -> Void
+
+    private static let aspectPresets: [(label: String, w: CGFloat, h: CGFloat)] = [
+        ("Free", 0, 0),
+        ("16:9", 16, 9),
+        ("4:3", 4, 3),
+        ("1:1", 1, 1),
+        ("3:2", 3, 2)
+    ]
+    private var aspectPresetIndex: Int = 0
+    private var isAspectSwapped: Bool = false
+
+    private var activeAspectRatio: CGFloat? {
+        let preset = Self.aspectPresets[aspectPresetIndex]
+        guard preset.w > 0 && preset.h > 0 else { return nil }
+        return isAspectSwapped ? (preset.h / preset.w) : (preset.w / preset.h)
+    }
+
+    private var activeAspectLabel: String? {
+        let preset = Self.aspectPresets[aspectPresetIndex]
+        guard preset.w > 0 && preset.h > 0 else { return nil }
+        return isAspectSwapped ? "\(Int(preset.h)):\(Int(preset.w))" : preset.label
+    }
 
     private var dimmedOnly = false
     private var hoverPoint: CGPoint = .zero
@@ -259,6 +302,9 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         onCopyImage: @escaping (CGImage) -> Void,
         onPinImage: @escaping (CGImage) -> Void,
         onSaveImage: @escaping (CGImage) -> Void,
+        onOCRImage: @escaping (CGImage) -> Void,
+        onQRImage: @escaping (CGImage) -> Void,
+        onSaveAnnotationProject: @escaping (UUID, String, CGImage, [AnnotationItem]) -> Void,
         onStartScroll: @escaping (CGRect) -> Void,
         onCopyColorHex: @escaping (String) -> Void
     ) {
@@ -272,6 +318,9 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         self.onCopyImage = onCopyImage
         self.onPinImage = onPinImage
         self.onSaveImage = onSaveImage
+        self.onOCRImage = onOCRImage
+        self.onQRImage = onQRImage
+        self.onSaveAnnotationProject = onSaveAnnotationProject
         self.onStartScroll = onStartScroll
         self.onCopyColorHex = onCopyColorHex
 
@@ -468,9 +517,10 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
             // Dimensions badge
             let px = pixelRect(fromLocalTopLeft: sel)
-            let dimText = mode == .scroll
+            let baseBadge = mode == .scroll
                 ? "\(Int(px.width)) × \(Int(px.height))  ·  \(L10n.string("shot.scroll.area_badge", language: settings.resolvedLanguage))"
                 : "\(Int(px.width)) × \(Int(px.height))"
+            let dimText = activeAspectLabel.map { "\(baseBadge)  ·  \($0)" } ?? baseBadge
             drawBadge(text: dimText, aboveOrInside: sel, in: ctx)
         }
 
@@ -676,13 +726,23 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             hoveredWindowRect = windowRectUnder(localPoint: pt)
             needsDisplay = true
         } else if let sel = selectionRect {
-            if let handle = handleHit(at: pt, for: sel) {
+            if let tb = toolbarHostView, tb.frame.contains(pt) {
+                NSCursor.arrow.set()
+            } else if let sc = scrollConfirmHostView, sc.frame.contains(pt) {
+                NSCursor.arrow.set()
+            } else if let handle = handleHit(at: pt, for: sel) {
                 handle.cursor().set()
             } else if sel.contains(pt) {
-                switch annotationState.tool {
-                case .select: NSCursor.openHand.set()
-                case .text: NSCursor.iBeam.set()
-                default: NSCursor.crosshair.set()
+                let localPt = CGPoint(x: pt.x - sel.origin.x, y: pt.y - sel.origin.y)
+                if mode == .area && isAnnotationMode && annotationState.tool != .pen && annotationState.tool != .highlighter && annotationState.tool != .mosaic,
+                   annotationState.annotations.contains(where: { $0.hitTest(point: localPt) }) {
+                    NSCursor.openHand.set()
+                } else {
+                    switch annotationState.tool {
+                    case .select: NSCursor.openHand.set()
+                    case .text: NSCursor.iBeam.set()
+                    default: NSCursor.crosshair.set()
+                    }
                 }
             } else {
                 NSCursor.arrow.set()
@@ -765,15 +825,19 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         hoverPoint = pt
 
         if isCreatingSelection {
-            let dx = abs(pt.x - selectionAnchor.x)
-            let dy = abs(pt.y - selectionAnchor.y)
+            var dx = abs(pt.x - selectionAnchor.x)
+            var dy = abs(pt.y - selectionAnchor.y)
             if dx >= 4 || dy >= 4 {
-                selectionRect = CGRect(
-                    x: min(selectionAnchor.x, pt.x),
-                    y: min(selectionAnchor.y, pt.y),
-                    width: dx,
-                    height: dy
-                )
+                if let ratio = activeAspectRatio {
+                    if dx / max(1, dy) > ratio {
+                        dx = dy * ratio
+                    } else {
+                        dy = dx / ratio
+                    }
+                }
+                let x = pt.x >= selectionAnchor.x ? selectionAnchor.x : max(0, selectionAnchor.x - dx)
+                let y = pt.y >= selectionAnchor.y ? selectionAnchor.y : max(0, selectionAnchor.y - dy)
+                selectionRect = CGRect(x: x, y: y, width: min(dx, bounds.width - x), height: min(dy, bounds.height - y))
             }
             needsDisplay = true
             return
@@ -803,6 +867,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         )
 
         if let id = draggingAnnotationID, let original = draggingOriginalAnnotation {
+            NSCursor.closedHand.set()
             let dx = localPt.x - moveStartPoint.x
             let dy = localPt.y - moveStartPoint.y
             if !didPushUndoForDrag && (abs(dx) > 1.5 || abs(dy) > 1.5) {
@@ -922,6 +987,24 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             commitInlineTextIfNeeded()
         }
 
+        // Allow directly selecting & dragging existing annotations (steps, text, rects, ellipses, arrows, lines)
+        // without forcing the user to switch back to the Select cursor tool first (matching iShot / FuYin ergonomics).
+        if tool != .pen && tool != .highlighter && tool != .mosaic {
+            if let hit = annotationState.annotations.reversed().first(where: { $0.hitTest(point: localPt) }) {
+                annotationState.selectedID = hit.id
+                if clickCount == 2 && hit.tool == .text {
+                    beginInlineTextEdit(localOrigin: hit.startPoint, sel: sel, existing: hit)
+                    return
+                }
+                draggingAnnotationID = hit.id
+                draggingOriginalAnnotation = hit
+                moveStartPoint = localPt
+                didPushUndoForDrag = false
+                needsDisplay = true
+                return
+            }
+        }
+
         switch tool {
         case .select:
             break
@@ -930,11 +1013,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 commitInlineTextIfNeeded()
                 return
             }
-            if let hit = annotationState.annotations.reversed().first(where: { $0.tool == .text && $0.hitTest(point: localPt) }) {
-                beginInlineTextEdit(localOrigin: hit.startPoint, sel: sel, existing: hit)
-            } else {
-                beginInlineTextEdit(localOrigin: localPt, sel: sel, existing: nil)
-            }
+            beginInlineTextEdit(localOrigin: localPt, sel: sel, existing: nil)
         case .step:
             let item = AnnotationItem(
                 tool: .step,
@@ -945,6 +1024,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 stepNumber: annotationState.nextStepNumber
             )
             annotationState.add(item)
+            annotationState.selectedID = item.id
         case .pen, .highlighter, .mosaic:
             activeDraft = AnnotationItem(
                 tool: tool,
@@ -1087,6 +1167,12 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 guard let self, let currentSel = self.selectionRect else { return }
                 self.onStartScroll(self.appKitGlobalRect(fromLocalTopLeft: currentSel))
             },
+            onOCR: { [weak self] in
+                self?.performOCR()
+            },
+            onQR: { [weak self] in
+                self?.performQR()
+            },
             onPin: { [weak self] in
                 self?.performPin()
             },
@@ -1101,18 +1187,21 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             }
         )
 
-        let host = NSHostingView(rootView: AnyView(barView))
+        let paddedView = barView.padding(.horizontal, 14).padding(.vertical, 10)
+        let host = FirstClickToolbarHostingView(rootView: AnyView(paddedView))
+        host.wantsLayer = true
+        host.layer?.contentsScale = window?.backingScaleFactor ?? snapshot.screen.backingScaleFactor
         let fitted = host.fittingSize
-        let desiredW: CGFloat = max(620, fitted.width + 8)
-        let desiredH: CGFloat = max(86, fitted.height + 4)
-        var tx = sel.maxX - desiredW
-        tx = max(10, min(bounds.width - desiredW - 10, tx))
-        var ty = sel.maxY + 8
-        if ty + desiredH > bounds.height - 8 {
-            if sel.minY >= desiredH + 10 {
-                ty = sel.minY - desiredH - 6
+        let desiredW: CGFloat = max(720, fitted.width).rounded(.up)
+        let desiredH: CGFloat = max(112, fitted.height + 18).rounded(.up)
+        var tx = (sel.maxX - desiredW + 14).rounded()
+        tx = max(0, min((bounds.width - desiredW).rounded(), tx))
+        var ty = (sel.maxY - 2).rounded()
+        if ty + desiredH > bounds.height {
+            if sel.minY >= desiredH - 2 {
+                ty = (sel.minY - desiredH + 2).rounded()
             } else {
-                ty = max(10, bounds.height - desiredH - 12)
+                ty = max(0, (bounds.height - desiredH - 4).rounded())
             }
         }
         host.frame = CGRect(x: tx, y: ty, width: desiredW, height: desiredH)
@@ -1171,7 +1260,9 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         )
         .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
 
-        let host = NSHostingView(rootView: AnyView(bar))
+        let host = FirstClickToolbarHostingView(rootView: AnyView(bar))
+        host.wantsLayer = true
+        host.layer?.contentsScale = window?.backingScaleFactor ?? snapshot.screen.backingScaleFactor
         let bw: CGFloat = 380
         let bh: CGFloat = 44
         let tx = max(10, min(bounds.width - bw - 10, sel.midX - bw / 2))
@@ -1209,19 +1300,68 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         )
     }
 
+    private func saveAnnotationProjectIfPresent() {
+        guard !annotationState.annotations.isEmpty,
+              let sel = selectionRect,
+              let base = croppedBaseImage(for: sel) else { return }
+        onSaveAnnotationProject(
+            UUID(),
+            L10n.string("shot.editor.title", language: settings.resolvedLanguage),
+            base,
+            annotationState.annotations
+        )
+    }
+
     private func performCopyDone() {
+        saveAnnotationProjectIfPresent()
         guard let img = renderedFinalImage() else { return }
         onCopyImage(img)
     }
 
     private func performPin() {
+        saveAnnotationProjectIfPresent()
         guard let img = renderedFinalImage() else { return }
         onPinImage(img)
     }
 
     private func performSave() {
+        saveAnnotationProjectIfPresent()
         guard let img = renderedFinalImage() else { return }
         onSaveImage(img)
+    }
+
+    private func performOCR() {
+        guard let img = renderedFinalImage() else { return }
+        onOCRImage(img)
+    }
+
+    private func performQR() {
+        guard let img = renderedFinalImage() else { return }
+        onQRImage(img)
+    }
+
+    private func applyAspectPresetToSelectionIfPresent() {
+        guard let ratio = activeAspectRatio, let sel = selectionRect else {
+            needsDisplay = true
+            return
+        }
+        var w = sel.width
+        var h = w / ratio
+        if sel.minY + h > bounds.height {
+            h = bounds.height - sel.minY
+            w = h * ratio
+        }
+        if sel.minX + w > bounds.width {
+            w = bounds.width - sel.minX
+            h = w / ratio
+        }
+        selectionRect = CGRect(x: sel.minX, y: sel.minY, width: max(20, w), height: max(20, h))
+        cachedCropRect = .zero
+        cachedCropImage = nil
+        if mode == .area && toolbarHostView != nil {
+            showAnnotationToolbar(for: selectionRect!)
+        }
+        needsDisplay = true
     }
 
     // MARK: - Keyboard Shortcuts
@@ -1249,6 +1389,21 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // Tab / Shift+Tab cycles aspect ratio lock presets (Free / 16:9 / 4:3 / 1:1 / 3:2)
+        if inlineTextView == nil && event.keyCode == 48 && (mods.isEmpty || mods == .shift) {
+            let count = Self.aspectPresets.count
+            aspectPresetIndex = (aspectPresetIndex + (mods == .shift ? -1 : 1) + count) % count
+            applyAspectPresetToSelectionIfPresent()
+            return
+        }
+
+        // X swaps locked aspect ratio orientation (landscape <-> portrait)
+        if inlineTextView == nil && mods.isEmpty && (event.keyCode == 7 || ch == "x") && activeAspectRatio != nil {
+            isAspectSwapped.toggle()
+            applyAspectPresetToSelectionIfPresent()
+            return
+        }
 
         // Press S (without modifiers, and not typing in text annotation) to switch into Scrolling Screenshot
         // — matches iShot ergonomics:

@@ -98,7 +98,9 @@ public final class ClipboardMonitor {
             return
         }
 
-        guard !settings.isMonitoringPaused else { return }
+        if settings.checkAndRefreshPauseState() {
+            return
+        }
 
         var allTypes: [String] = []
         if let pbTypes = pasteboard.types {
@@ -117,7 +119,8 @@ public final class ClipboardMonitor {
         if privacyFilter.shouldIgnore(
             pasteboardTypes: allTypes,
             sourceBundleID: sourceBundleID,
-            ignoredBundleIDs: settings.ignoredBundleIDs
+            ignoredBundleIDs: settings.ignoredBundleIDs,
+            skipsUniversalClipboard: settings.skipsUniversalClipboard
         ) {
             return
         }

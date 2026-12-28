@@ -11,21 +11,32 @@ import TinyClipboardCore
 public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var canvasView: AnnotationCanvasView?
+    private var currentProjectID: UUID = UUID()
+    private var currentTitle: String = ""
     private let settings: AppSettings
 
     public var onCopyImage: ((CGImage) -> Void)?
     public var onPinImage: ((CGImage) -> Void)?
     public var onSaveImage: ((CGImage) -> Void)?
+    public var onOCRImage: ((CGImage) -> Void)?
+    public var onQRImage: ((CGImage) -> Void)?
+    public var onSaveAnnotationProject: ((UUID, String, CGImage, [AnnotationItem]) -> Void)?
 
     public init(settings: AppSettings) {
         self.settings = settings
         super.init()
     }
 
-    public func open(image: CGImage, title: String? = nil) {
+    public func open(
+        image: CGImage,
+        title: String? = nil,
+        projectID: UUID = UUID(),
+        initialAnnotations: [AnnotationItem] = []
+    ) {
         close()
-
+        self.currentProjectID = projectID
         let lang = settings.resolvedLanguage
+        self.currentTitle = title ?? L10n.string("shot.editor.title", language: lang)
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = screen?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1280, height: 800)
         let scale = max(1.0, screen?.backingScaleFactor ?? 2.0)
@@ -41,11 +52,14 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
             height: max(120, (naturalH * displayScale).rounded())
         )
 
-        let toolbarReserveH: CGFloat = 108
+        let toolbarReserveH: CGFloat = 118
         let winW = max(620, min(visibleFrame.width - 80, canvasSize.width + 48))
         let winH = max(360, min(visibleFrame.height - 60, canvasSize.height + toolbarReserveH + 40))
 
         let state = AnnotationSessionState(initialTool: .arrow)
+        if !initialAnnotations.isEmpty {
+            state.loadInitialAnnotations(initialAnnotations)
+        }
         let canvas = AnnotationCanvasView(baseImage: image, state: state, logicalSize: canvasSize)
         self.canvasView = canvas
 
@@ -100,20 +114,34 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
             state: state,
             language: lang,
             showScrollCaptureButton: false,
-            onPin: { [weak self] in
+            onOCR: { [weak self] in
                 guard let self, let final = self.canvasView?.renderFinalImage() else { return }
+                self.onOCRImage?(final)
+            },
+            onQR: { [weak self] in
+                guard let self, let final = self.canvasView?.renderFinalImage() else { return }
+                self.onQRImage?(final)
+            },
+            onPin: { [weak self] in
+                guard let self, let canvas = self.canvasView, let final = canvas.renderFinalImage() else { return }
+                self.persistProjectIfNeeded(canvas: canvas)
                 self.close()
                 self.onPinImage?(final)
             },
             onSave: { [weak self] in
-                guard let self, let final = self.canvasView?.renderFinalImage() else { return }
+                guard let self, let canvas = self.canvasView, let final = canvas.renderFinalImage() else { return }
+                self.persistProjectIfNeeded(canvas: canvas)
                 self.onSaveImage?(final)
             },
             onCancel: { [weak self] in
+                if let self, let canvas = self.canvasView {
+                    self.persistProjectIfNeeded(canvas: canvas)
+                }
                 self?.close()
             },
             onCopyDone: { [weak self] in
-                guard let self, let final = self.canvasView?.renderFinalImage() else { return }
+                guard let self, let canvas = self.canvasView, let final = canvas.renderFinalImage() else { return }
+                self.persistProjectIfNeeded(canvas: canvas)
                 self.close()
                 if self.settings.screenshotPlaySound {
                     ScreenCaptureService.playShutterSound()
@@ -122,11 +150,13 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
             }
         )
 
-        let toolbarHost = NSHostingView(rootView: toolbar)
+        let toolbarHost = NSHostingView(rootView: toolbar.padding(.horizontal, 14).padding(.vertical, 8))
+        toolbarHost.wantsLayer = true
+        toolbarHost.layer?.contentsScale = scale
         let fitted = toolbarHost.fittingSize
-        let barW = max(620, fitted.width + 8)
-        let barH = max(88, fitted.height + 4)
-        toolbarHost.frame = CGRect(x: (winW - barW) / 2, y: 12, width: barW, height: barH)
+        let barW = max(720, fitted.width).rounded(.up)
+        let barH = max(100, fitted.height + 10).rounded(.up)
+        toolbarHost.frame = CGRect(x: ((winW - barW) / 2).rounded(), y: 8, width: barW, height: barH)
         toolbarHost.autoresizingMask = [.minXMargin, .maxXMargin, .maxYMargin]
         container.addSubview(toolbarHost)
 
@@ -157,8 +187,16 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
     }
 
     public func windowWillClose(_ notification: Notification) {
+        if let canvas = canvasView {
+            persistProjectIfNeeded(canvas: canvas)
+        }
         window = nil
         canvasView = nil
+    }
+
+    private func persistProjectIfNeeded(canvas: AnnotationCanvasView) {
+        guard !canvas.state.annotations.isEmpty else { return }
+        onSaveAnnotationProject?(currentProjectID, currentTitle, canvas.baseImage, canvas.state.annotations)
     }
 }
 

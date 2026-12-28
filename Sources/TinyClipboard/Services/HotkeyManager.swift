@@ -7,6 +7,8 @@ public enum HotkeyActionID: String, CaseIterable, Sendable {
     case togglePanel
     case areaScreenshot
     case scrollScreenshot
+    case toggleFloatingCards
+    case toggleHotkeysPause
 }
 
 @MainActor
@@ -24,6 +26,7 @@ public final class HotkeyManager {
     private var eventHandlerRef: EventHandlerRef?
     private var nextHotKeyID: UInt32 = 1
     private var suppressUntil: CFAbsoluteTime = 0
+    public var isTemporarilyPaused: Bool = false
 
     public var onTrigger: (() -> Void)?
 
@@ -127,8 +130,12 @@ public final class HotkeyManager {
     private func handleCarbonTrigger(id: UInt32) {
         guard id != 0 else { return }
         guard CFAbsoluteTimeGetCurrent() >= suppressUntil else { return }
-        if let match = registrations.values.first(where: { $0.id == id }) {
-            match.handler()
+        if let match = registrations.first(where: { $0.value.id == id }) {
+            // Always allow the pause-toggle hotkey through so users can unpause!
+            if isTemporarilyPaused && match.key != .toggleHotkeysPause {
+                return
+            }
+            match.value.handler()
         }
     }
 

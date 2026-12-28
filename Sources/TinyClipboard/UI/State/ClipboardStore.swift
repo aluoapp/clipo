@@ -60,6 +60,14 @@ public final class ClipboardStore: ObservableObject {
             applyInstantSearch(preserveSelection: false)
         }
     }
+    @Published public var selectedTag: String? = nil {
+        didSet {
+            guard !isBatchUpdating else { return }
+            isActionMenuOpen = false
+            applyInstantSearch(preserveSelection: false)
+        }
+    }
+    @Published public private(set) var availableTags: [String] = []
     @Published public var selectedItemID: UUID? {
         didSet {
             guard !isSyncingSelection else { return }
@@ -80,6 +88,9 @@ public final class ClipboardStore: ObservableObject {
     public let database: DatabaseManager
     public let imageStore: ImageStore
     public let pasteService: PasteService
+    public let pasteQueue = PasteQueueManager()
+    public let widgetSnapshotStore: WidgetSnapshotStore?
+    public let annotationHistoryStore: AnnotationHistoryStore?
 
     public var onHidePanel: ((Bool) -> Void)?
     public var onOpenSettings: (() -> Void)?
@@ -88,6 +99,7 @@ public final class ClipboardStore: ObservableObject {
     public var onStartAreaScreenshot: (() -> Void)?
     public var onStartScrollScreenshot: (() -> Void)?
     public var onAnnotateImage: ((ClipboardItem) -> Void)?
+    public var onOpenAnnotationHistoryEntry: ((AnnotationHistoryEntry) -> Void)?
     public var onSelfPasteboardWrite: ((Int) -> Void)?
     public var onWillDispatchAutoPaste: (() -> Void)?
     public var getPreviousApp: (() -> NSRunningApplication?)?
@@ -106,24 +118,43 @@ public final class ClipboardStore: ObservableObject {
     private var isSyncingSelection = false
     private var hasPromptedAccessibilityThisSession = false
     private var toastClearWorkItem: DispatchWorkItem?
+    private var widgetSyncWorkItem: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
 
     public init(
         settings: AppSettings,
         database: DatabaseManager,
         imageStore: ImageStore,
-        pasteService: PasteService
+        pasteService: PasteService,
+        widgetSnapshotStore: WidgetSnapshotStore? = nil,
+        annotationHistoryStore: AnnotationHistoryStore? = nil
     ) {
         self.settings = settings
         self.database = database
         self.imageStore = imageStore
         self.pasteService = pasteService
+        self.widgetSnapshotStore = widgetSnapshotStore
+        self.annotationHistoryStore = annotationHistoryStore
         self.language = settings.resolvedLanguage
 
         settings.$language
             .receive(on: DispatchQueue.main)
             .sink { [weak self] newLang in
                 self?.language = newLang.resolved
+            }
+            .store(in: &cancellables)
+
+        settings.$customTags
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.recomputeAvailableTags()
+            }
+            .store(in: &cancellables)
+
+        pasteQueue.$queue
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
             }
             .store(in: &cancellables)
 
@@ -139,14 +170,17 @@ public final class ClipboardStore: ObservableObject {
         isBatchUpdating = true
         searchText = ""
         selectedFilter = .all
+        selectedTag = nil
         isPinnedExpanded = false
         isBatchUpdating = false
         isActionMenuOpen = false
         actionMenuIndex = 0
         displayNow = Date()
         accessibilityTrusted = pasteService.isAccessibilityTrusted
+        _ = settings.checkAndRefreshPauseState()
 
         // Zero disk I/O on panel open: instant O(1) RAM fetch + background thumbnail pre-warming
+        recomputeAvailableTags()
         applyInstantSearch(preserveSelection: false)
         prewarmVisibleThumbnails()
         focusSearchTrigger += 1
@@ -161,10 +195,37 @@ public final class ClipboardStore: ObservableObject {
     public func ingestLiveItem(_ item: ClipboardItem) {
         searchEngine.upsert(item, maxUnpinned: settings.maxHistoryCount)
         totalItemCount = searchEngine.count
+        recomputeAvailableTags()
         applyInstantSearch(preserveSelection: true)
+        scheduleWidgetSnapshotSync()
         if item.type == .image, let url = imageStore.url(forRelativePath: item.thumbPath ?? item.imagePath) {
             AppIconCache.shared.prewarmThumbnails(urls: [url])
         }
+    }
+
+    private func recomputeAvailableTags() {
+        var tagSet = Set(settings.customTags)
+        for item in searchEngine.allItems {
+            for tag in item.tags {
+                tagSet.insert(tag)
+            }
+        }
+        availableTags = tagSet.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private func scheduleWidgetSnapshotSync() {
+        guard let widgetStore = widgetSnapshotStore else { return }
+        widgetSyncWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let snapshotItems = self.searchEngine.allItems
+            let lang = self.language
+            self.bgQueue.async {
+                _ = try? widgetStore.writeSnapshot(from: snapshotItems, maxItems: 12, language: lang)
+            }
+        }
+        widgetSyncWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     /// Bulk loads active history off the main thread (used only on cold start and retention policy change).
@@ -179,8 +240,10 @@ public final class ClipboardStore: ObservableObject {
                 guard let self else { return }
                 self.totalItemCount = total
                 self.searchEngine.rebuild(with: fetched)
+                self.recomputeAvailableTags()
                 self.applyInstantSearch(preserveSelection: preserveSelection)
                 self.prewarmVisibleThumbnails()
+                self.scheduleWidgetSnapshotSync()
             }
         }
     }
@@ -189,7 +252,7 @@ public final class ClipboardStore: ObservableObject {
     /// Precomputes `pinnedItems`, `recentItems`, and `selectedItem` once so SwiftUI body does O(1) reads.
     private func applyInstantSearch(preserveSelection: Bool) {
         let limit = max(settings.maxHistoryCount, 500)
-        let results = searchEngine.search(query: searchText, filter: selectedFilter, limit: limit)
+        let results = searchEngine.search(query: searchText, filter: selectedFilter, selectedTag: selectedTag, limit: limit)
         self.items = results
 
         var pinned: [ClipboardItem] = []
@@ -552,14 +615,194 @@ public final class ClipboardStore: ObservableObject {
         onHidePanel?(false)
 
         let savePanel = NSSavePanel()
-        savePanel.allowedContentTypes = [.png]
-        savePanel.nameFieldStringValue = "Clipo-\(Int(target.createdAt.timeIntervalSince1970)).png"
+        let defaultFmt = settings.screenshotExportFormat
+        savePanel.allowedContentTypes = ImageExportService.allowedUTTypes(defaultFormat: defaultFmt)
+        savePanel.nameFieldStringValue = "Clipo-\(Int(target.createdAt.timeIntervalSince1970)).\(defaultFmt.fileExtension)"
         savePanel.canCreateDirectories = true
         NSApp.activate(ignoringOtherApps: true)
         if savePanel.runModal() == .OK, let dest = savePanel.url {
             try? FileManager.default.removeItem(at: dest)
-            try? FileManager.default.copyItem(at: srcURL, to: dest)
+            let ext = dest.pathExtension.lowercased()
+            let chosenFmt: AppSettings.ScreenshotExportFormat? = ext == "heic" ? .heic : (ext == "jpg" || ext == "jpeg" ? .jpeg : (ext == "png" ? .png : nil))
+            if let chosenFmt, chosenFmt != .png,
+               let cgImage = VisionOCRService.loadCGImage(from: srcURL),
+               let encoded = ImageExportService.encode(image: cgImage, format: chosenFmt, quality: settings.screenshotExportQuality) {
+                try? encoded.write(to: dest, options: .atomic)
+            } else {
+                try? FileManager.default.copyItem(at: srcURL, to: dest)
+            }
         }
+    }
+
+    // MARK: - Tags, OCR, QR, Translation & Paste Queue
+
+    public func toggleTag(_ tag: String, for item: ClipboardItem) {
+        let cleaned = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        var tags = item.tags
+        if let idx = tags.firstIndex(where: { $0.caseInsensitiveCompare(cleaned) == .orderedSame }) {
+            tags.remove(at: idx)
+        } else {
+            tags.append(cleaned)
+            settings.addCustomTag(cleaned)
+        }
+        tags.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+        searchEngine.setTags(id: item.id, tags: tags)
+        recomputeAvailableTags()
+        applyInstantSearch(preserveSelection: true)
+        scheduleWidgetSnapshotSync()
+
+        let db = self.database
+        let itemID = item.id
+        bgQueue.async {
+            try? db.updateTags(id: itemID, tags: tags)
+        }
+    }
+
+    public func clearImages(tagged: Bool) {
+        isActionMenuOpen = false
+        AppIconCache.shared.clearImageCaches()
+        let db = self.database
+        let imgStore = self.imageStore
+        bgQueue.async { [weak self] in
+            let removed = (try? db.clearImages(tagged: tagged, keepPinned: true)) ?? []
+            if !removed.isEmpty {
+                imgStore.deleteFiles(relativePaths: removed)
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.reloadFromDatabaseAsync(preserveSelection: false)
+                self.refreshDiskUsageAsync()
+                self.showToast(L10n.format("settings.privacy.clear_images_done", language: self.language, removed.count / 2))
+            }
+        }
+    }
+
+    public func extractTextOCR(for item: ClipboardItem) {
+        guard item.type == .image,
+              let url = imageStore.url(forRelativePath: item.imagePath),
+              let cgImage = VisionOCRService.loadCGImage(from: url) else { return }
+        isActionMenuOpen = false
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let text = await VisionOCRService.recognizeText(in: cgImage)
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.showToast(self.t("action.ocr_empty"))
+                return
+            }
+            // Index recognized text so future searches match this screenshot immediately!
+            self.searchEngine.setOCRText(id: item.id, text: text)
+            let db = self.database
+            let itemID = item.id
+            self.bgQueue.async {
+                try? db.updateOCRText(id: itemID, text: text)
+            }
+            self.onHidePanel?(false)
+            OCRResultWindowController.shared.present(
+                text: text,
+                language: self.language,
+                onCopy: { [weak self] copied in
+                    self?.copyAuxiliaryText(copied)
+                },
+                onSaveToHistory: { [weak self] savedText in
+                    self?.saveSyntheticTextToHistory(savedText, sourceApp: "Clipo OCR")
+                }
+            )
+        }
+    }
+
+    public func scanQRCodes(for item: ClipboardItem) {
+        guard item.type == .image,
+              let url = imageStore.url(forRelativePath: item.imagePath),
+              let cgImage = VisionOCRService.loadCGImage(from: url) else { return }
+        isActionMenuOpen = false
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let codes = await VisionOCRService.detectQRCodes(in: cgImage)
+            guard !codes.isEmpty else {
+                self.showToast(self.t("action.qr_empty"))
+                return
+            }
+            let joined = codes.joined(separator: "\n")
+            self.onHidePanel?(false)
+            OCRResultWindowController.shared.present(
+                text: joined,
+                language: self.language,
+                onCopy: { [weak self] copied in
+                    self?.copyAuxiliaryText(copied)
+                },
+                onSaveToHistory: { [weak self] savedText in
+                    self?.saveSyntheticTextToHistory(savedText, sourceApp: "Clipo QR")
+                }
+            )
+        }
+    }
+
+    public func saveSyntheticTextToHistory(_ text: String, sourceApp: String = "Clipo") {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let item = ClipboardItem(
+            contentHash: ContentHasher.sha256(string: text, prefix: "text"),
+            type: ContentHasher.isWebURL(trimmed) ? .link : .text,
+            textContent: text,
+            sourceApp: sourceApp,
+            sourceBundleID: Bundle.main.bundleIdentifier,
+            byteSize: text.utf8.count
+        )
+        if let res = try? database.upsert(item) {
+            ingestLiveItem(res.item)
+            showToast(t("toast.copied"))
+        }
+    }
+
+    public func translateText(_ text: String) {
+        isActionMenuOpen = false
+        onHidePanel?(false)
+        SystemTranslationService.presentTranslation(for: text, language: language)
+    }
+
+    public func enqueueToPasteQueue(_ item: ClipboardItem) {
+        isActionMenuOpen = false
+        pasteQueue.enqueue(item)
+        showToast(L10n.format("queue.title", language: language, pasteQueue.count))
+    }
+
+    public func pasteNextFromQueue() {
+        guard let next = pasteQueue.dequeueNext() else {
+            showToast(t("queue.empty_toast"))
+            return
+        }
+        paste(item: next, plainText: false, forceCopyOnly: false)
+    }
+
+    public func skipNextInQueue() {
+        _ = pasteQueue.dequeueNext()
+    }
+
+    public func clearPasteQueue() {
+        pasteQueue.clear()
+    }
+
+    public func buildDiagnosticsReport() -> DiagnosticsReport {
+        let all = searchEngine.allItems
+        let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
+        return DiagnosticsReport(
+            appVersion: version,
+            buildChannel: BuildChannel.isAppStore ? "appstore" : "direct",
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            totalItems: all.count,
+            pinnedItems: all.filter(\.isPinned).count,
+            imageItems: all.filter { $0.type == .image }.count,
+            taggedItems: all.filter { !$0.tags.isEmpty }.count,
+            annotationHistoryCount: annotationHistoryStore?.listEntries().count ?? 0,
+            accessibilityTrusted: pasteService.isAccessibilityTrusted,
+            screenRecordingTrusted: CGPreflightScreenCaptureAccess(),
+            isMonitoringPaused: settings.isMonitoringPaused,
+            skipsUniversalClipboard: settings.skipsUniversalClipboard,
+            maxHistoryCount: settings.maxHistoryCount,
+            retentionDays: settings.retentionDays,
+            recentEvents: DiagnosticLog.shared.snapshot()
+        )
     }
 
     public func copySelected() {
@@ -770,36 +1013,35 @@ public final class ClipboardStore: ObservableObject {
         switch item.type {
         case .text:
             if let text = item.textContent {
-                if TextTransformer.isValidJSON(text) {
+                let recommended = TextTransformer.recommendedTransforms(for: text)
+                let recPrefix = "★ "
+                for kind in recommended {
                     actions.append(QuickActionItem(
-                        id: "json",
-                        title: TextTransformKind.prettyJSON.title(in: language),
-                        symbolName: TextTransformKind.prettyJSON.symbolName
+                        id: "rec_\(kind.rawValue)",
+                        title: recPrefix + kind.title(in: language),
+                        symbolName: kind.symbolName
                     ) { [weak self] in
-                        self?.pasteTransformed(item, kind: .prettyJSON)
+                        self?.pasteTransformed(item, kind: kind)
                     })
                 }
                 actions.append(QuickActionItem(
-                    id: "trim",
-                    title: TextTransformKind.trimSingleLine.title(in: language),
-                    symbolName: TextTransformKind.trimSingleLine.symbolName
+                    id: "translate",
+                    title: t("action.translate"),
+                    symbolName: "translate"
                 ) { [weak self] in
-                    self?.pasteTransformed(item, kind: .trimSingleLine)
+                    self?.translateText(text)
                 })
-                actions.append(QuickActionItem(
-                    id: "upper",
-                    title: TextTransformKind.uppercase.title(in: language),
-                    symbolName: TextTransformKind.uppercase.symbolName
-                ) { [weak self] in
-                    self?.pasteTransformed(item, kind: .uppercase)
-                })
-                actions.append(QuickActionItem(
-                    id: "lower",
-                    title: TextTransformKind.lowercase.title(in: language),
-                    symbolName: TextTransformKind.lowercase.symbolName
-                ) { [weak self] in
-                    self?.pasteTransformed(item, kind: .lowercase)
-                })
+                let fallbackKinds: [TextTransformKind] = [.trimSingleLine, .uppercase, .lowercase, .base64Encode, .urlEncode, .jsonEscape]
+                let recSet = Set(recommended)
+                for kind in fallbackKinds where !recSet.contains(kind) {
+                    actions.append(QuickActionItem(
+                        id: "tf_\(kind.rawValue)",
+                        title: kind.title(in: language),
+                        symbolName: kind.symbolName
+                    ) { [weak self] in
+                        self?.pasteTransformed(item, kind: kind)
+                    })
+                }
             }
 
         case .link:
@@ -831,6 +1073,20 @@ public final class ClipboardStore: ObservableObject {
             }
 
         case .image:
+            actions.append(QuickActionItem(
+                id: "ocr",
+                title: t("action.ocr"),
+                symbolName: "text.viewfinder"
+            ) { [weak self] in
+                self?.extractTextOCR(for: item)
+            })
+            actions.append(QuickActionItem(
+                id: "qr",
+                title: t("action.qr"),
+                symbolName: "qrcode.viewfinder"
+            ) { [weak self] in
+                self?.scanQRCodes(for: item)
+            })
             actions.append(QuickActionItem(
                 id: "open",
                 title: t("preview.open_preview"),
@@ -870,6 +1126,25 @@ public final class ClipboardStore: ObservableObject {
                 symbolName: "doc.plaintext"
             ) { [weak self] in
                 self?.copyAuxiliaryText(item.fileURLs.joined(separator: "\n"))
+            })
+        }
+
+        actions.append(QuickActionItem(
+            id: "enqueue_paste",
+            title: t("action.add_to_queue"),
+            symbolName: "text.badge.plus"
+        ) { [weak self] in
+            self?.enqueueToPasteQueue(item)
+        })
+
+        for tag in settings.customTags.prefix(4) {
+            let assigned = item.tags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame }
+            actions.append(QuickActionItem(
+                id: "tag_\(tag)",
+                title: "\(assigned ? "✓ " : "#")\(tag)",
+                symbolName: assigned ? "tag.fill" : "tag"
+            ) { [weak self] in
+                self?.toggleTag(tag, for: item)
             })
         }
 

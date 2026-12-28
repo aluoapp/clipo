@@ -79,6 +79,8 @@ public struct ClipboardItem: Identifiable, Hashable, Codable, Sendable {
     public let imageWidth: Int?
     public let imageHeight: Int?
     public var isPinned: Bool
+    public var tags: [String]
+    public var ocrText: String?
     public let createdAt: Date
     public var lastUsedAt: Date
 
@@ -96,6 +98,8 @@ public struct ClipboardItem: Identifiable, Hashable, Codable, Sendable {
         imageWidth: Int? = nil,
         imageHeight: Int? = nil,
         isPinned: Bool = false,
+        tags: [String] = [],
+        ocrText: String? = nil,
         createdAt: Date = Date(),
         lastUsedAt: Date = Date()
     ) {
@@ -112,6 +116,8 @@ public struct ClipboardItem: Identifiable, Hashable, Codable, Sendable {
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.isPinned = isPinned
+        self.tags = tags
+        self.ocrText = ocrText
         self.createdAt = createdAt
         self.lastUsedAt = lastUsedAt
     }

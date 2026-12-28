@@ -72,6 +72,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 image_width   INTEGER,
                 image_height  INTEGER,
                 is_pinned     INTEGER NOT NULL DEFAULT 0,
+                tags          TEXT NOT NULL DEFAULT '[]',
                 ocr_text      TEXT,
                 created_at    REAL NOT NULL,
                 last_used_at  REAL NOT NULL
@@ -86,6 +87,24 @@ public final class DatabaseManager: @unchecked Sendable {
             CREATE INDEX IF NOT EXISTS idx_clipboard_last_used
                 ON clipboard_items(last_used_at DESC);
         """)
+        ensureColumnExists(table: "clipboard_items", column: "tags", definition: "TEXT NOT NULL DEFAULT '[]'")
+    }
+
+    private func ensureColumnExists(table: String, column: String, definition: String) {
+        var stmt: OpaquePointer?
+        var exists = false
+        if sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil) == SQLITE_OK {
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let name = columnText(stmt, 1), name == column {
+                    exists = true
+                    break
+                }
+            }
+        }
+        sqlite3_finalize(stmt)
+        if !exists {
+            try? execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
+        }
     }
 
     private func execute(_ sql: String) throws {
@@ -148,8 +167,8 @@ public final class DatabaseManager: @unchecked Sendable {
                     INSERT INTO clipboard_items (
                         id, content_hash, item_type, text_content, image_path, thumb_path,
                         file_urls, source_app, source_bundle, byte_size, image_width, image_height,
-                        is_pinned, created_at, last_used_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        is_pinned, tags, ocr_text, created_at, last_used_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """
                 var stmt: OpaquePointer?
                 guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -158,6 +177,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 defer { sqlite3_finalize(stmt) }
 
                 let fileURLsJSON = encodeStringArray(item.fileURLs)
+                let tagsJSON = encodeStringArray(item.tags)
                 sqlite3_bind_text(stmt, 1, item.id.uuidString, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(stmt, 2, item.contentHash, -1, SQLITE_TRANSIENT)
                 sqlite3_bind_text(stmt, 3, item.type.rawValue, -1, SQLITE_TRANSIENT)
@@ -171,8 +191,10 @@ public final class DatabaseManager: @unchecked Sendable {
                 bindOptionalInt(stmt, index: 11, value: item.imageWidth)
                 bindOptionalInt(stmt, index: 12, value: item.imageHeight)
                 sqlite3_bind_int(stmt, 13, item.isPinned ? 1 : 0)
-                sqlite3_bind_double(stmt, 14, item.createdAt.timeIntervalSince1970)
-                sqlite3_bind_double(stmt, 15, item.lastUsedAt.timeIntervalSince1970)
+                sqlite3_bind_text(stmt, 14, tagsJSON, -1, SQLITE_TRANSIENT)
+                bindOptionalText(stmt, index: 15, value: item.ocrText)
+                sqlite3_bind_double(stmt, 16, item.createdAt.timeIntervalSince1970)
+                sqlite3_bind_double(stmt, 17, item.lastUsedAt.timeIntervalSince1970)
 
                 guard sqlite3_step(stmt) == SQLITE_DONE else {
                     throw DatabaseError.executeFailed(currentError())
@@ -219,7 +241,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let sql = """
                 SELECT id, content_hash, item_type, text_content, image_path, thumb_path,
                        file_urls, source_app, source_bundle, byte_size, image_width, image_height,
-                       is_pinned, created_at, last_used_at
+                       is_pinned, tags, ocr_text, created_at, last_used_at
                 FROM clipboard_items
                 \(whereClause)
                 ORDER BY is_pinned DESC, last_used_at DESC
@@ -306,6 +328,53 @@ public final class DatabaseManager: @unchecked Sendable {
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw DatabaseError.executeFailed(currentError())
             }
+            return paths
+        }
+    }
+
+    public func updateTags(id: UUID, tags: [String]) throws {
+        try queue.sync {
+            let cleaned = Array(Set(tags.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+            let json = encodeStringArray(cleaned)
+            let sql = "UPDATE clipboard_items SET tags = ? WHERE id = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw DatabaseError.prepareFailed(currentError())
+            }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, json, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(stmt, 2, id.uuidString, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw DatabaseError.executeFailed(currentError())
+            }
+        }
+    }
+
+    public func updateOCRText(id: UUID, text: String?) throws {
+        try queue.sync {
+            let sql = "UPDATE clipboard_items SET ocr_text = ? WHERE id = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+                throw DatabaseError.prepareFailed(currentError())
+            }
+            defer { sqlite3_finalize(stmt) }
+            bindOptionalText(stmt, index: 1, value: text)
+            sqlite3_bind_text(stmt, 2, id.uuidString, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw DatabaseError.executeFailed(currentError())
+            }
+        }
+    }
+
+    /// Removes only tagged or untagged images (optionally preserving pinned items).
+    @discardableResult
+    public func clearImages(tagged: Bool, keepPinned: Bool = true) throws -> [String] {
+        try queue.sync {
+            let tagClause = tagged ? "(tags IS NOT NULL AND tags != '[]' AND tags != '')" : "(tags IS NULL OR tags = '[]' OR tags = '')"
+            let pinClause = keepPinned ? "AND is_pinned = 0" : ""
+            let whereClause = "item_type = 'image' AND \(tagClause) \(pinClause)"
+            let paths = try fetchMediaPathsLocked(whereSQL: whereClause, textParam: nil)
+            try execute("DELETE FROM clipboard_items WHERE \(whereClause); PRAGMA wal_checkpoint(TRUNCATE);")
             return paths
         }
     }
@@ -412,7 +481,7 @@ public final class DatabaseManager: @unchecked Sendable {
         let sql = """
             SELECT id, content_hash, item_type, text_content, image_path, thumb_path,
                    file_urls, source_app, source_bundle, byte_size, image_width, image_height,
-                   is_pinned, created_at, last_used_at
+                   is_pinned, tags, ocr_text, created_at, last_used_at
             FROM clipboard_items
             WHERE content_hash = ?
             LIMIT 1;
@@ -465,8 +534,10 @@ public final class DatabaseManager: @unchecked Sendable {
         let imageWidth = columnOptionalInt(stmt, 10)
         let imageHeight = columnOptionalInt(stmt, 11)
         let isPinned = sqlite3_column_int(stmt, 12) == 1
-        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 13))
-        let lastUsedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 14))
+        let tags = decodeStringArray(columnText(stmt, 13) ?? "[]")
+        let ocrText = columnText(stmt, 14)
+        let createdAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 15))
+        let lastUsedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 16))
 
         return ClipboardItem(
             id: id,
@@ -482,6 +553,8 @@ public final class DatabaseManager: @unchecked Sendable {
             imageWidth: imageWidth,
             imageHeight: imageHeight,
             isPinned: isPinned,
+            tags: tags,
+            ocrText: ocrText,
             createdAt: createdAt,
             lastUsedAt: lastUsedAt
         )
