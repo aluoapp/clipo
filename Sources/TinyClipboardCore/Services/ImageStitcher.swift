@@ -1,6 +1,11 @@
 import CoreGraphics
 import Foundation
 
+public enum ScrollDirection: String, CaseIterable, Codable, Sendable {
+    case vertical
+    case horizontal
+}
+
 public enum StitchAppendResult: Sendable, Equatable {
     case initialized(width: Int, height: Int)
     case appended(deltaY: Int, totalHeight: Int, confidence: Double)
@@ -10,7 +15,9 @@ public enum StitchAppendResult: Sendable, Equatable {
     case reachedMaxHeight(totalHeight: Int)
 }
 
-/// High-speed vertical image stitching engine for scrolling screenshots.
+/// High-speed vertical & horizontal image stitching engine for scrolling screenshots.
+/// Horizontal mode cleanly transposes frames so both orientations share the exact same
+/// battle-tested MAD + textured-row + sticky-bar + auto-reanchor pipeline.
 ///
 /// Key guarantees:
 /// - Hardware `CGColorSpaceCreateDeviceGray` direct horizontal downsampling (`96 × H`, ~100× less RAM).
@@ -18,9 +25,11 @@ public enum StitchAppendResult: Sendable, Equatable {
 /// - Strict sticky header/footer verification: never mistakes plain white page margins for sticky navbars.
 /// - Automatic `.noMatch` re-anchor recovery: if a user scrolls faster than 1 viewport or passes an
 ///   animated/lazy section, the stitcher seamlessly recovers instead of deadlocking forever.
+/// - Optional Vision-assisted displacement hint fallback (`externalShiftHint`).
 /// - Direct-to-thumbnail scaled preview compositing (`< 1 ms`, ~300 KB RAM).
 public final class ImageStitcher: @unchecked Sendable {
     private let lock = NSLock()
+    public let direction: ScrollDirection
     public let maxOutputHeight: Int
     public private(set) var width: Int = 0
     public private(set) var frameHeight: Int = 0
@@ -59,7 +68,8 @@ public final class ImageStitcher: @unchecked Sendable {
     private var lastUnmatchedFrame: GrayFrame?
     private var lastUnmatchedImage: CGImage?
 
-    public init(maxOutputHeight: Int = 24_000) {
+    public init(maxOutputHeight: Int = 24_000, direction: ScrollDirection = .vertical) {
+        self.direction = direction
         self.maxOutputHeight = max(2000, maxOutputHeight)
     }
 
@@ -89,15 +99,23 @@ public final class ImageStitcher: @unchecked Sendable {
         lastUnmatchedImage = nil
     }
 
-    /// Processes a new viewport `CGImage` and appends any newly scrolled vertical content.
+    /// Processes a new viewport `CGImage` and appends any newly scrolled content.
+    /// `externalShiftHint` optionally supplies a Vision-registered pixel displacement as fallback when classic matching fails.
     @discardableResult
-    public func append(frame image: CGImage) -> StitchAppendResult {
+    public func append(frame image: CGImage, externalShiftHint: Int? = nil) -> StitchAppendResult {
         lock.lock()
         defer { lock.unlock() }
-        return appendUnlocked(frame: image)
+        let prepared: CGImage
+        if direction == .horizontal {
+            guard let transposed = Self.transposeImage(image) else { return .noMatch }
+            prepared = transposed
+        } else {
+            prepared = image
+        }
+        return appendUnlocked(frame: prepared, externalShiftHint: externalShiftHint)
     }
 
-    private func appendUnlocked(frame image: CGImage) -> StitchAppendResult {
+    private func appendUnlocked(frame image: CGImage, externalShiftHint: Int? = nil) -> StitchAppendResult {
         let w = image.width
         let h = image.height
         guard w >= 16, h >= 32 else { return .noMatch }
@@ -179,7 +197,7 @@ public final class ImageStitcher: @unchecked Sendable {
         let searchMaxShift = max(1, searchHeight - searchMinOverlap)
 
         // 3. Find best downward scroll shift (prev row `r + dy` matches curr row `r`)
-        let downMatch = Self.findBestOffset(
+        let rawDownMatch = Self.findBestOffset(
             prev: prev,
             curr: gray,
             activeTop: searchTop,
@@ -188,6 +206,28 @@ public final class ImageStitcher: @unchecked Sendable {
             minOverlap: searchMinOverlap,
             preferredHint: lastConfirmedOffset
         )
+
+        let downMatch: OffsetMatch?
+        if let rawDownMatch {
+            downMatch = rawDownMatch
+        } else if let hint = externalShiftHint, hint >= 2, hint < searchMaxShift {
+            // Optional Vision registration fallback verified loosely against actual pixel error
+            if let verified = Self.verifyOffset(
+                dy: hint,
+                prev: prev,
+                curr: gray,
+                activeTop: searchTop,
+                activeHeight: searchHeight,
+                minOverlap: searchMinOverlap,
+                earlyPruneLimit: 26.0
+            ), verified.mad <= 22.0 {
+                downMatch = verified
+            } else {
+                downMatch = nil
+            }
+        } else {
+            downMatch = nil
+        }
 
         guard let best = downMatch else {
             // Check if the user scrolled UP (curr row `r + dy` matches prev row `r`)
@@ -383,7 +423,8 @@ public final class ImageStitcher: @unchecked Sendable {
             ctx.draw(footer, in: CGRect(x: 0, y: 0, width: width, height: footer.height))
         }
 
-        return ctx.makeImage()
+        guard let rawImage = ctx.makeImage() else { return nil }
+        return direction == .horizontal ? Self.transposeImage(rawImage) : rawImage
     }
 
     /// Ultra-fast direct-to-thumbnail preview renderer (< 1 ms, ~300 KB RAM).
@@ -444,6 +485,35 @@ public final class ImageStitcher: @unchecked Sendable {
             ctx.draw(footer, in: CGRect(x: 0, y: 0, width: fw, height: drawH))
         }
 
+        guard let rawThumb = ctx.makeImage() else { return nil }
+        return direction == .horizontal ? Self.transposeImage(rawThumb) : rawThumb
+    }
+
+    /// Transposes an image across its main diagonal `(x, y) <-> (y, x)` so horizontal
+    /// scrolling reuses the exact same vertical stitching math with zero duplication.
+    public static func transposeImage(_ image: CGImage) -> CGImage? {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else { return nil }
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: h,
+            height: w,
+            bitsPerComponent: 8,
+            bytesPerRow: h * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        // Map source (x, y) -> dest (y, x) in CG bottom-left coordinates cleanly
+        ctx.translateBy(x: 0, y: CGFloat(w))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.rotate(by: .pi / 2)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         return ctx.makeImage()
     }
 

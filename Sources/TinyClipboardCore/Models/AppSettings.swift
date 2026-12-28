@@ -167,6 +167,13 @@ public final class AppSettings: ObservableObject {
         static let screenshotDelaySeconds = "tc.screenshot.delaySeconds"
         static let screenshotExportFormat = "tc.screenshot.exportFormat"
         static let screenshotExportQuality = "tc.screenshot.exportQuality"
+        static let screenshotQuickAccessEnabled = "tc.screenshot.quickAccessEnabled"
+        static let screenshotQuickAccessAutoDismissSeconds = "tc.screenshot.quickAccessAutoDismissSeconds"
+        static let screenshotFilenameTemplate = "tc.screenshot.filenameTemplate"
+        static let screenshotBackgroundSettings = "tc.screenshot.backgroundSettings"
+        static let annotationPresets = "tc.screenshot.annotationPresets"
+        static let annotationToolLocked = "tc.screenshot.annotationToolLocked"
+        static let screenshotCleanWindowIncludeShadow = "tc.screenshot.cleanWindowIncludeShadow"
     }
 
     public enum ScreenshotExportFormat: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -288,6 +295,42 @@ public final class AppSettings: ObservableObject {
 
     @Published public var screenshotExportQuality: Double {
         didSet { defaults.set(min(1.0, max(0.3, screenshotExportQuality)), forKey: Keys.screenshotExportQuality) }
+    }
+
+    @Published public var screenshotQuickAccessEnabled: Bool {
+        didSet { defaults.set(screenshotQuickAccessEnabled, forKey: Keys.screenshotQuickAccessEnabled) }
+    }
+
+    @Published public var screenshotQuickAccessAutoDismissSeconds: Int {
+        didSet { defaults.set(max(0, min(60, screenshotQuickAccessAutoDismissSeconds)), forKey: Keys.screenshotQuickAccessAutoDismissSeconds) }
+    }
+
+    @Published public var screenshotFilenameTemplate: String {
+        didSet { defaults.set(screenshotFilenameTemplate, forKey: Keys.screenshotFilenameTemplate) }
+    }
+
+    @Published public var screenshotBackgroundSettings: ScreenshotBackgroundSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(screenshotBackgroundSettings) {
+                defaults.set(data, forKey: Keys.screenshotBackgroundSettings)
+            }
+        }
+    }
+
+    @Published public var annotationPresets: [AnnotationPreset] {
+        didSet {
+            if let data = try? JSONEncoder().encode(annotationPresets) {
+                defaults.set(data, forKey: Keys.annotationPresets)
+            }
+        }
+    }
+
+    @Published public var annotationToolLocked: Bool {
+        didSet { defaults.set(annotationToolLocked, forKey: Keys.annotationToolLocked) }
+    }
+
+    @Published public var screenshotCleanWindowIncludeShadow: Bool {
+        didSet { defaults.set(screenshotCleanWindowIncludeShadow, forKey: Keys.screenshotCleanWindowIncludeShadow) }
     }
 
     @Published public var launchAtLogin: Bool {
@@ -542,6 +585,43 @@ public final class AppSettings: ObservableObject {
             self.screenshotExportQuality = min(1.0, max(0.3, defaults.double(forKey: Keys.screenshotExportQuality)))
         } else {
             self.screenshotExportQuality = 0.88
+        }
+        if defaults.object(forKey: Keys.screenshotQuickAccessEnabled) != nil {
+            self.screenshotQuickAccessEnabled = defaults.bool(forKey: Keys.screenshotQuickAccessEnabled)
+        } else {
+            self.screenshotQuickAccessEnabled = true
+        }
+        if defaults.object(forKey: Keys.screenshotQuickAccessAutoDismissSeconds) != nil {
+            self.screenshotQuickAccessAutoDismissSeconds = max(0, min(60, defaults.integer(forKey: Keys.screenshotQuickAccessAutoDismissSeconds)))
+        } else {
+            self.screenshotQuickAccessAutoDismissSeconds = 8
+        }
+        if let rawTemplate = defaults.string(forKey: Keys.screenshotFilenameTemplate), !rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.screenshotFilenameTemplate = rawTemplate
+        } else {
+            self.screenshotFilenameTemplate = FilenameTemplateEngine.defaultTemplate
+        }
+        if let bgData = defaults.data(forKey: Keys.screenshotBackgroundSettings),
+           let decodedBg = try? JSONDecoder().decode(ScreenshotBackgroundSettings.self, from: bgData) {
+            self.screenshotBackgroundSettings = decodedBg
+        } else {
+            self.screenshotBackgroundSettings = .default
+        }
+        if let presetData = defaults.data(forKey: Keys.annotationPresets),
+           let decodedPresets = try? JSONDecoder().decode([AnnotationPreset].self, from: presetData) {
+            self.annotationPresets = decodedPresets
+        } else {
+            self.annotationPresets = []
+        }
+        if defaults.object(forKey: Keys.annotationToolLocked) != nil {
+            self.annotationToolLocked = defaults.bool(forKey: Keys.annotationToolLocked)
+        } else {
+            self.annotationToolLocked = true
+        }
+        if defaults.object(forKey: Keys.screenshotCleanWindowIncludeShadow) != nil {
+            self.screenshotCleanWindowIncludeShadow = defaults.bool(forKey: Keys.screenshotCleanWindowIncludeShadow)
+        } else {
+            self.screenshotCleanWindowIncludeShadow = true
         }
         self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
 

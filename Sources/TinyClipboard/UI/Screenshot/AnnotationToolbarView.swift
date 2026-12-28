@@ -4,12 +4,22 @@ import TinyClipboardCore
 
 @MainActor
 public final class AnnotationSessionState: ObservableObject {
+    public static let emojiPalette: [String] = ["👍", "❤️", "🔥", "🎉", "✅", "❌", "⚠️", "💡", "👀", "🚀", "📌", "⭐"]
+
     @Published public var tool: AnnotationTool = .arrow
     @Published public var color: AnnotationColor = .red
     @Published public var lineWidth: AnnotationLineWidth = .medium
     @Published public var isFilled: Bool = false
     @Published public var mosaicStyle: MosaicStyle = .pixelate
+    @Published public var arrowStyle: ArrowStyle = .standard
+    @Published public var textStyle: TextStyle = .standard
+    @Published public var selectedEmoji: String = "👍"
     @Published public var fontSize: CGFloat = 20
+    @Published public var toolLocked: Bool = true
+    @Published public var isCropping: Bool = false
+    @Published public var showBackgroundPanel: Bool = false
+    @Published public var backgroundSettings: ScreenshotBackgroundSettings = .default
+    @Published public var presets: [AnnotationPreset] = []
 
     @Published public private(set) var annotations: [AnnotationItem] = []
     @Published public var selectedID: UUID?
@@ -71,7 +81,6 @@ public final class AnnotationSessionState: ObservableObject {
         }
     }
 
-    /// Re-sequences all remaining `.step` annotations to 1, 2, 3... based on their current numeric order.
     public func renumberStepsContinuously(recordUndo: Bool = true) {
         let stepIndices = annotations.indices.filter { annotations[$0].tool == .step }
         guard !stepIndices.isEmpty else {
@@ -182,6 +191,55 @@ public final class AnnotationSessionState: ObservableObject {
         }
     }
 
+    public func applyArrowStyleToSelectionIfNeeded(_ style: ArrowStyle) {
+        arrowStyle = style
+        guard let selectedID, let idx = annotations.firstIndex(where: { $0.id == selectedID }) else { return }
+        var item = annotations[idx]
+        if item.tool == .arrow {
+            pushSnapshotForUndo()
+            item.arrowStyle = style
+            annotations[idx] = item
+        }
+    }
+
+    public func applyTextStyleToSelectionIfNeeded(_ style: TextStyle) {
+        textStyle = style
+        guard let selectedID, let idx = annotations.firstIndex(where: { $0.id == selectedID }) else { return }
+        var item = annotations[idx]
+        if item.tool == .text {
+            pushSnapshotForUndo()
+            item.textStyle = style
+            annotations[idx] = item
+        }
+    }
+
+    public func makeCurrentPreset(name: String) -> AnnotationPreset {
+        AnnotationPreset(
+            name: name,
+            tool: tool,
+            color: color,
+            lineWidthRaw: lineWidth.rawValue,
+            isFilled: isFilled,
+            mosaicStyle: mosaicStyle,
+            arrowStyle: arrowStyle,
+            textStyle: textStyle,
+            fontSize: fontSize
+        )
+    }
+
+    public func applyPreset(_ preset: AnnotationPreset) {
+        tool = preset.tool
+        color = preset.color
+        if let lw = AnnotationLineWidth(rawValue: preset.lineWidthRaw) {
+            lineWidth = lw
+        }
+        isFilled = preset.isFilled
+        mosaicStyle = preset.mosaicStyle
+        arrowStyle = preset.arrowStyle
+        textStyle = preset.textStyle
+        fontSize = preset.fontSize
+    }
+
     private func syncUndoFlags() {
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
@@ -192,10 +250,19 @@ public struct AnnotationToolbarView: View {
     @ObservedObject var state: AnnotationSessionState
     let language: ResolvedLanguage
     let showScrollCaptureButton: Bool
+    let showEditorTransformButtons: Bool
     let onToolSelected: ((AnnotationTool) -> Void)?
     let onStartScrollCapture: (() -> Void)?
     let onOCR: (() -> Void)?
     let onQR: (() -> Void)?
+    let onRotate: (() -> Void)?
+    let onFlipH: (() -> Void)?
+    let onFlipV: (() -> Void)?
+    let onApplyCrop: (() -> Void)?
+    let onResizeHalf: (() -> Void)?
+    let onSavePreset: ((AnnotationPreset) -> Void)?
+    let onDeletePreset: ((UUID) -> Void)?
+    let onToggleToolLock: ((Bool) -> Void)?
     let onPin: () -> Void
     let onSave: () -> Void
     let onCancel: () -> Void
@@ -205,10 +272,19 @@ public struct AnnotationToolbarView: View {
         state: AnnotationSessionState,
         language: ResolvedLanguage,
         showScrollCaptureButton: Bool,
+        showEditorTransformButtons: Bool = false,
         onToolSelected: ((AnnotationTool) -> Void)? = nil,
         onStartScrollCapture: (() -> Void)? = nil,
         onOCR: (() -> Void)? = nil,
         onQR: (() -> Void)? = nil,
+        onRotate: (() -> Void)? = nil,
+        onFlipH: (() -> Void)? = nil,
+        onFlipV: (() -> Void)? = nil,
+        onApplyCrop: (() -> Void)? = nil,
+        onResizeHalf: (() -> Void)? = nil,
+        onSavePreset: ((AnnotationPreset) -> Void)? = nil,
+        onDeletePreset: ((UUID) -> Void)? = nil,
+        onToggleToolLock: ((Bool) -> Void)? = nil,
         onPin: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onCancel: @escaping () -> Void,
@@ -217,10 +293,19 @@ public struct AnnotationToolbarView: View {
         self.state = state
         self.language = language
         self.showScrollCaptureButton = showScrollCaptureButton
+        self.showEditorTransformButtons = showEditorTransformButtons
         self.onToolSelected = onToolSelected
         self.onStartScrollCapture = onStartScrollCapture
         self.onOCR = onOCR
         self.onQR = onQR
+        self.onRotate = onRotate
+        self.onFlipH = onFlipH
+        self.onFlipV = onFlipV
+        self.onApplyCrop = onApplyCrop
+        self.onResizeHalf = onResizeHalf
+        self.onSavePreset = onSavePreset
+        self.onDeletePreset = onDeletePreset
+        self.onToggleToolLock = onToggleToolLock
         self.onPin = onPin
         self.onSave = onSave
         self.onCancel = onCancel
@@ -234,31 +319,59 @@ public struct AnnotationToolbarView: View {
     public var body: some View {
         VStack(alignment: .trailing, spacing: 7) {
             mainBar
-            if shouldShowStyleBar {
+            if state.showBackgroundPanel {
+                backgroundBar
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
+            } else if shouldShowStyleBar {
                 styleBar
                     .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
             }
             Spacer(minLength: 0)
         }
         .animation(.easeOut(duration: 0.12), value: shouldShowStyleBar)
+        .animation(.easeOut(duration: 0.12), value: state.showBackgroundPanel)
         .animation(.easeOut(duration: 0.12), value: state.tool)
     }
 
     private var shouldShowStyleBar: Bool {
-        state.tool != .select
+        state.tool != .select && state.tool != .image && state.tool != .spotlight
+    }
+
+    private var visibleTools: [AnnotationTool] {
+        // Keep the live overlay toolbar compact; Emoji & Image stickers appear in the full editor.
+        if showEditorTransformButtons {
+            return AnnotationTool.allCases
+        }
+        return AnnotationTool.allCases.filter { $0 != .image }
     }
 
     private var mainBar: some View {
         HStack(spacing: 2) {
-            HStack(spacing: 2) {
-                ForEach(AnnotationTool.allCases) { tool in
+            HStack(spacing: 1) {
+                ForEach(visibleTools) { tool in
                     toolButton(tool)
                 }
             }
 
             barDivider
 
-            HStack(spacing: 2) {
+            HStack(spacing: 1) {
+                ToolbarHoverIconButton(
+                    state: state,
+                    hoverKey: "tool_lock",
+                    symbol: state.toolLocked ? "lock.fill" : "lock.open",
+                    pointSize: 12.0,
+                    isSelected: state.toolLocked,
+                    disabled: false,
+                    tint: Color.white.opacity(0.75),
+                    hoverTint: .white,
+                    hoverBackground: Color.white.opacity(0.14),
+                    help: t("shot.tool.lock")
+                ) {
+                    state.toolLocked.toggle()
+                    onToggleToolLock?(state.toolLocked)
+                }
+
                 actionIconButton(
                     symbol: "arrow.uturn.backward",
                     help: t("shot.tool.undo"),
@@ -276,68 +389,102 @@ public struct AnnotationToolbarView: View {
                 }
             }
 
+            if showEditorTransformButtons {
+                barDivider
+                HStack(spacing: 1) {
+                    ToolbarHoverIconButton(
+                        state: state,
+                        hoverKey: "bg_toggle",
+                        symbol: "rectangle.inset.filled",
+                        pointSize: 12.5,
+                        isSelected: state.showBackgroundPanel || state.backgroundSettings.isEnabled,
+                        disabled: false,
+                        tint: Color.white.opacity(0.84),
+                        hoverTint: .white,
+                        hoverBackground: Color.white.opacity(0.14),
+                        help: t("shot.bg.title")
+                    ) {
+                        state.showBackgroundPanel.toggle()
+                    }
+
+                    ToolbarHoverIconButton(
+                        state: state,
+                        hoverKey: "crop_toggle",
+                        symbol: "crop",
+                        pointSize: 12.5,
+                        isSelected: state.isCropping,
+                        disabled: false,
+                        tint: Color.white.opacity(0.84),
+                        hoverTint: .white,
+                        hoverBackground: Color.white.opacity(0.14),
+                        help: t("shot.action.crop")
+                    ) {
+                        if state.isCropping, let onApplyCrop {
+                            onApplyCrop()
+                        } else {
+                            state.isCropping.toggle()
+                        }
+                    }
+
+                    if let onRotate {
+                        actionIconButton(symbol: "rotate.right", help: t("shot.action.rotate"), action: onRotate)
+                    }
+                    if let onFlipH {
+                        actionIconButton(symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right", help: t("shot.action.flip_h"), action: onFlipH)
+                    }
+                    if let onFlipV {
+                        actionIconButton(symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down", help: t("shot.action.flip_v"), action: onFlipV)
+                    }
+                    if let onResizeHalf {
+                        actionIconButton(symbol: "arrow.down.right.and.arrow.up.left", help: t("shot.action.resize_half"), action: onResizeHalf)
+                    }
+                }
+            }
+
             barDivider
 
-            HStack(spacing: 2) {
+            HStack(spacing: 1) {
                 if showScrollCaptureButton, let onStartScrollCapture {
                     actionIconButton(
                         symbol: "arrow.up.and.down.text.horizontal",
-                        help: t("shot.action.scroll_capture")
-                    ) {
-                        onStartScrollCapture()
-                    }
+                        help: t("shot.action.scroll_capture"),
+                        action: onStartScrollCapture
+                    )
                 }
 
                 if let onOCR {
-                    actionIconButton(
-                        symbol: "text.viewfinder",
-                        help: t("action.ocr")
-                    ) {
-                        onOCR()
-                    }
+                    actionIconButton(symbol: "text.viewfinder", help: t("action.ocr"), action: onOCR)
                 }
 
                 if let onQR {
-                    actionIconButton(
-                        symbol: "qrcode.viewfinder",
-                        help: t("action.qr")
-                    ) {
-                        onQR()
-                    }
+                    actionIconButton(symbol: "qrcode.viewfinder", help: t("action.qr"), action: onQR)
                 }
 
-                actionIconButton(
-                    symbol: "pin",
-                    help: t("shot.action.pin")
-                ) {
-                    onPin()
-                }
-
-                actionIconButton(
-                    symbol: "square.and.arrow.down",
-                    help: t("shot.action.save")
-                ) {
-                    onSave()
-                }
+                actionIconButton(symbol: "pin", help: t("shot.action.pin"), action: onPin)
+                actionIconButton(symbol: "square.and.arrow.down", help: t("shot.action.save"), action: onSave)
 
                 actionIconButton(
                     symbol: "xmark",
                     help: t("shot.action.cancel"),
                     tint: Color.white.opacity(0.84),
                     hoverTint: Color(red: 1.0, green: 0.42, blue: 0.42),
-                    hoverBackground: Color.red.opacity(0.24)
-                ) {
-                    onCancel()
-                }
+                    hoverBackground: Color.red.opacity(0.24),
+                    action: onCancel
+                )
             }
 
             ToolbarPrimaryButton(
                 state: state,
                 hoverKey: "primary_done",
-                title: t("shot.action.done"),
-                help: t("shot.action.copy_done"),
-                action: onCopyDone
-            )
+                title: state.isCropping ? t("shot.action.apply_crop") : t("shot.action.done"),
+                help: state.isCropping ? t("shot.action.apply_crop") : t("shot.action.copy_done")
+            ) {
+                if state.isCropping, let onApplyCrop {
+                    onApplyCrop()
+                } else {
+                    onCopyDone()
+                }
+            }
             .padding(.leading, 4)
         }
         .padding(.horizontal, 8)
@@ -351,7 +498,7 @@ public struct AnnotationToolbarView: View {
     }
 
     private var styleBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             if state.tool.supportsLineWidth {
                 HStack(spacing: 2) {
                     ForEach(AnnotationLineWidth.allCases) { width in
@@ -359,8 +506,8 @@ public struct AnnotationToolbarView: View {
                         ToolbarSelectableTile(
                             state: state,
                             hoverKey: "lw_\(width.rawValue)",
-                            size: CGSize(width: 26, height: 26),
-                            cornerRadius: 7,
+                            size: CGSize(width: 24, height: 24),
+                            cornerRadius: 6,
                             isSelected: selected,
                             help: nil
                         ) {
@@ -379,34 +526,58 @@ public struct AnnotationToolbarView: View {
                 ToolbarSelectableTile(
                     state: state,
                     hoverKey: "fill_toggle",
-                    size: CGSize(width: 28, height: 26),
-                    cornerRadius: 7,
+                    size: CGSize(width: 26, height: 24),
+                    cornerRadius: 6,
                     isSelected: state.isFilled,
                     help: t("shot.style.fill")
                 ) {
                     state.applyFillToSelectionIfNeeded(!state.isFilled)
                 } content: {
                     Image(systemName: state.isFilled ? "square.fill" : "square")
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(state.isFilled ? Color.white : Color.white.opacity(0.86))
                 }
             }
 
+            if state.tool == .arrow {
+                smallDivider
+                HStack(spacing: 2) {
+                    ForEach(ArrowStyle.allCases) { style in
+                        let active = state.arrowStyle == style
+                        ToolbarSelectableTile(
+                            state: state,
+                            hoverKey: "arrow_\(style.rawValue)",
+                            size: CGSize(width: 26, height: 24),
+                            cornerRadius: 6,
+                            isSelected: active,
+                            help: t("shot.arrow.\(style.rawValue)")
+                        ) {
+                            state.applyArrowStyleToSelectionIfNeeded(style)
+                        } content: {
+                            Image(systemName: style.symbolName)
+                                .font(.system(size: 11.5, weight: active ? .bold : .medium))
+                                .foregroundStyle(active ? .white : .white.opacity(0.8))
+                        }
+                    }
+                }
+            }
+
             if state.tool == .mosaic {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     ForEach(MosaicStyle.allCases) { style in
                         let active = state.mosaicStyle == style
                         Button {
                             state.applyMosaicStyleToSelectionIfNeeded(style)
                         } label: {
-                            HStack(spacing: 4) {
+                            HStack(spacing: 3) {
                                 Image(systemName: style.symbolName)
-                                    .font(.system(size: 11, weight: .medium))
-                                Text(t(style == .pixelate ? "shot.style.pixelate" : "shot.style.blur"))
-                                    .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                                    .font(.system(size: 10.5, weight: .medium))
+                                Text(t("shot.style.\(style.rawValue)"))
+                                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                                    .lineLimit(1)
                             }
                             .foregroundStyle(active ? .white : .white.opacity(0.78))
-                            .padding(.horizontal, 10)
+                            .padding(.horizontal, 8)
                             .frame(height: 24)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -420,40 +591,44 @@ public struct AnnotationToolbarView: View {
             }
 
             if state.tool == .text {
-                HStack(spacing: 4) {
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "font_minus",
-                        size: CGSize(width: 28, height: 24),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: nil
-                    ) {
+                HStack(spacing: 3) {
+                    ToolbarSelectableTile(state: state, hoverKey: "font_minus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: nil) {
                         state.fontSize = max(12, state.fontSize - 2)
                     } content: {
-                        Text("A-")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
+                        Text("A-").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
                     }
-
                     Text("\(Int(state.fontSize))")
-                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.white.opacity(0.92))
-                        .frame(minWidth: 24)
-
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "font_plus",
-                        size: CGSize(width: 28, height: 24),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: nil
-                    ) {
+                        .frame(minWidth: 22)
+                    ToolbarSelectableTile(state: state, hoverKey: "font_plus", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: false, help: nil) {
                         state.fontSize = min(48, state.fontSize + 2)
                     } content: {
-                        Text("A+")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.88))
+                        Text("A+").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.88))
+                    }
+                    smallDivider
+                    ForEach(TextStyle.allCases) { ts in
+                        let active = state.textStyle == ts
+                        ToolbarSelectableTile(state: state, hoverKey: "ts_\(ts.rawValue)", size: CGSize(width: 24, height: 24), cornerRadius: 6, isSelected: active, help: t("shot.text.\(ts.rawValue)")) {
+                            state.applyTextStyleToSelectionIfNeeded(ts)
+                        } content: {
+                            Image(systemName: ts.symbolName)
+                                .font(.system(size: 10.5, weight: active ? .bold : .medium))
+                                .foregroundStyle(active ? .white : .white.opacity(0.82))
+                        }
+                    }
+                }
+            }
+
+            if state.tool == .emoji {
+                HStack(spacing: 2) {
+                    ForEach(AnnotationSessionState.emojiPalette, id: \.self) { em in
+                        let active = state.selectedEmoji == em
+                        ToolbarSelectableTile(state: state, hoverKey: "em_\(em)", size: CGSize(width: 26, height: 24), cornerRadius: 6, isSelected: active, help: nil) {
+                            state.selectedEmoji = em
+                        } content: {
+                            Text(em).font(.system(size: 14))
+                        }
                     }
                 }
             }
@@ -463,78 +638,34 @@ public struct AnnotationToolbarView: View {
                     Text(t("shot.step.next_label"))
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.68))
-
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "step_minus",
-                        size: CGSize(width: 22, height: 22),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: nil
-                    ) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_minus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: nil) {
                         state.nextStepNumber = max(1, state.nextStepNumber - 1)
                     } content: {
-                        Image(systemName: "minus")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.86))
+                        Image(systemName: "minus").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.86))
                     }
-
                     Text("\(state.nextStepNumber)")
                         .font(.system(size: 11.5, weight: .bold).monospacedDigit())
                         .foregroundStyle(.white)
                         .frame(minWidth: 18)
-
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "step_plus",
-                        size: CGSize(width: 22, height: 22),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: nil
-                    ) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_plus", size: CGSize(width: 22, height: 22), cornerRadius: 6, isSelected: false, help: nil) {
                         state.nextStepNumber = min(99, state.nextStepNumber + 1)
                     } content: {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.86))
+                        Image(systemName: "plus").font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.86))
                     }
-
                     smallDivider
-
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "step_renumber",
-                        size: CGSize(width: 66, height: 22),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: t("shot.step.renumber")
-                    ) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_renumber", size: CGSize(width: 66, height: 22), cornerRadius: 6, isSelected: false, help: t("shot.step.renumber")) {
                         state.renumberStepsContinuously()
                     } content: {
                         HStack(spacing: 3) {
-                            Image(systemName: "list.number")
-                                .font(.system(size: 10.5, weight: .medium))
-                            Text(t("shot.step.renumber"))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .lineLimit(1)
+                            Image(systemName: "list.number").font(.system(size: 10.5, weight: .medium))
+                            Text(t("shot.step.renumber")).font(.system(size: 10.5, weight: .medium)).lineLimit(1)
                         }
                         .foregroundStyle(.white.opacity(0.88))
                     }
-
-                    ToolbarSelectableTile(
-                        state: state,
-                        hoverKey: "step_reset1",
-                        size: CGSize(width: 58, height: 22),
-                        cornerRadius: 6,
-                        isSelected: false,
-                        help: t("shot.step.reset")
-                    ) {
+                    ToolbarSelectableTile(state: state, hoverKey: "step_reset1", size: CGSize(width: 56, height: 22), cornerRadius: 6, isSelected: false, help: t("shot.step.reset")) {
                         state.resetNextStepToOne()
                     } content: {
-                        Text(t("shot.step.reset"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.82))
-                            .lineLimit(1)
+                        Text(t("shot.step.reset")).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.white.opacity(0.82)).lineLimit(1)
                     }
                 }
             }
@@ -543,17 +674,43 @@ public struct AnnotationToolbarView: View {
                 if state.tool.supportsLineWidth || state.tool == .text || state.tool == .step {
                     smallDivider
                 }
-                HStack(spacing: 2) {
+                HStack(spacing: 1) {
                     ForEach(Array(AnnotationColor.palette.enumerated()), id: \.offset) { idx, swatch in
-                        let selected = state.color == swatch
-                        ToolbarColorSwatchButton(
-                            state: state,
-                            hoverKey: "color_\(idx)",
-                            swatch: swatch,
-                            isSelected: selected
-                        ) {
+                        ToolbarColorSwatchButton(state: state, hoverKey: "color_\(idx)", swatch: swatch, isSelected: state.color == swatch) {
                             state.applyColorToSelectionIfNeeded(swatch)
                         }
+                    }
+                }
+            }
+
+            if showEditorTransformButtons, let onSavePreset {
+                smallDivider
+                HStack(spacing: 3) {
+                    ForEach(state.presets.prefix(3)) { preset in
+                        Button {
+                            state.applyPreset(preset)
+                        } label: {
+                            Circle()
+                                .fill(Color(red: preset.color.red, green: preset.color.green, blue: preset.color.blue))
+                                .frame(width: 14, height: 14)
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.7), lineWidth: 1))
+                                .padding(3)
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.name)
+                        .contextMenu {
+                            Button(t("action.delete"), role: .destructive) {
+                                onDeletePreset?(preset.id)
+                            }
+                        }
+                    }
+                    ToolbarSelectableTile(state: state, hoverKey: "preset_save", size: CGSize(width: 22, height: 22), cornerRadius: 5, isSelected: false, help: t("shot.preset.save")) {
+                        let name = "\(t("shot.tool.\(state.tool.rawValue)")) #\(state.presets.count + 1)"
+                        onSavePreset(state.makeCurrentPreset(name: name))
+                    } content: {
+                        Image(systemName: "bookmark.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.85))
                     }
                 }
             }
@@ -567,13 +724,130 @@ public struct AnnotationToolbarView: View {
         .fixedSize()
     }
 
+    private var backgroundBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 3) {
+                ForEach(BackgroundPreset.allCases) { preset in
+                    let active = state.backgroundSettings.preset == preset
+                    Button {
+                        state.backgroundSettings.preset = preset
+                    } label: {
+                        backgroundSwatch(preset)
+                            .frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(active ? Color.white : Color.white.opacity(0.24), lineWidth: active ? 2 : 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(preset.rawValue)
+                }
+            }
+
+            smallDivider
+
+            HStack(spacing: 6) {
+                Text(t("shot.bg.padding"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.75))
+                Slider(value: $state.backgroundSettings.padding, in: 0...120)
+                    .frame(width: 64)
+                    .controlSize(.mini)
+
+                Text(t("shot.bg.radius"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.75))
+                Slider(value: $state.backgroundSettings.cornerRadius, in: 0...32)
+                    .frame(width: 56)
+                    .controlSize(.mini)
+
+                Text(t("shot.bg.shadow"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.white.opacity(0.75))
+                Slider(value: $state.backgroundSettings.shadowRadius, in: 0...56)
+                    .frame(width: 56)
+                    .controlSize(.mini)
+            }
+
+            smallDivider
+
+            HStack(spacing: 2) {
+                ForEach(BackgroundAspectRatio.allCases) { ratio in
+                    let active = state.backgroundSettings.aspectRatio == ratio
+                    Button {
+                        state.backgroundSettings.aspectRatio = ratio
+                    } label: {
+                        Text(ratio.label)
+                            .font(.system(size: 10, weight: active ? .bold : .medium))
+                            .foregroundStyle(active ? .white : .white.opacity(0.72))
+                            .padding(.horizontal, 6)
+                            .frame(height: 20)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(active ? Color.accentColor : Color.white.opacity(0.08))
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(toolbarBackdrop)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(toolbarBorderSecondary)
+        .shadow(color: .black.opacity(0.32), radius: 10, x: 0, y: 4)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func backgroundSwatch(_ preset: BackgroundPreset) -> some View {
+        switch preset {
+        case .none:
+            ZStack {
+                Color.white.opacity(0.12)
+                Image(systemName: "nosign")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+        case .transparent:
+            ZStack {
+                Color.white.opacity(0.9)
+                Path { path in
+                    for row in 0..<4 {
+                        for col in 0..<4 where (row + col) % 2 == 0 {
+                            path.addRect(CGRect(x: CGFloat(col) * 5.5, y: CGFloat(row) * 5.5, width: 5.5, height: 5.5))
+                        }
+                    }
+                }
+                .fill(Color.gray.opacity(0.45))
+            }
+        case .solid:
+            Color(red: state.backgroundSettings.customSolidColor.red, green: state.backgroundSettings.customSolidColor.green, blue: state.backgroundSettings.customSolidColor.blue)
+        default:
+            if let g = preset.gradientColors {
+                LinearGradient(
+                    colors: [
+                        Color(red: g.start.red, green: g.start.green, blue: g.start.blue),
+                        Color(red: g.end.red, green: g.end.green, blue: g.end.blue)
+                    ],
+                    startPoint: .bottomLeading,
+                    endPoint: .topTrailing
+                )
+            } else {
+                Color.gray
+            }
+        }
+    }
+
     private func toolButton(_ tool: AnnotationTool) -> some View {
         let active = state.tool == tool
         return ToolbarHoverIconButton(
             state: state,
             hoverKey: "tool_\(tool.rawValue)",
             symbol: tool.symbolName,
-            pointSize: 13.5,
+            pointSize: 13.0,
             isSelected: active,
             disabled: false,
             tint: Color.white.opacity(0.86),
@@ -582,6 +856,8 @@ public struct AnnotationToolbarView: View {
             help: "\(t("shot.tool.\(tool.rawValue)")) (\(tool.shortcutHint))"
         ) {
             state.tool = tool
+            state.showBackgroundPanel = false
+            state.isCropping = false
             if tool != .select {
                 state.selectedID = nil
             }
@@ -602,7 +878,7 @@ public struct AnnotationToolbarView: View {
             state: state,
             hoverKey: "act_\(symbol)",
             symbol: symbol,
-            pointSize: 13.0,
+            pointSize: 12.5,
             isSelected: false,
             disabled: disabled,
             tint: tint,
@@ -721,16 +997,16 @@ private struct ToolbarHoverIconButton: View {
                 .symbolRenderingMode(.monochrome)
                 .font(.system(size: pointSize, weight: isSelected ? .semibold : .medium))
                 .foregroundStyle(fg)
-                .frame(width: 31, height: 29)
+                .frame(width: 28, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(bg)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(isSelected ? Color.white.opacity(0.22) : Color.clear, lineWidth: 0.75)
                 )
-                .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -822,22 +1098,22 @@ private struct ToolbarColorSwatchButton: View {
                 if isSelected {
                     Circle()
                         .strokeBorder(Color.white, lineWidth: 1.75)
-                        .frame(width: 21, height: 21)
+                        .frame(width: 20, height: 20)
                 } else if isHovered {
                     Circle()
                         .fill(Color.white.opacity(0.14))
-                        .frame(width: 22, height: 22)
+                        .frame(width: 21, height: 21)
                 }
 
                 Circle()
                     .fill(color)
-                    .frame(width: 14, height: 14)
+                    .frame(width: 13.5, height: 13.5)
                     .overlay(
                         Circle()
                             .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
                     )
             }
-            .frame(width: 24, height: 24)
+            .frame(width: 22, height: 22)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -869,9 +1145,9 @@ private struct ToolbarPrimaryButton: View {
             }
             .foregroundStyle(.white)
             .padding(.horizontal, 12)
-            .frame(height: 29)
+            .frame(height: 28)
             .background(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: isHovered
@@ -883,10 +1159,10 @@ private struct ToolbarPrimaryButton: View {
                     )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 7.5, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
         .onHover { hovering in

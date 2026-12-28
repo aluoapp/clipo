@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 import TinyClipboardCore
+import Vision
 
 @MainActor
 final class ScrollingCaptureHUDState: ObservableObject {
@@ -35,10 +36,12 @@ public final class ScrollingCaptureController {
     private var escLocalMonitor: Any?
 
     private let settings: AppSettings
-    private let stitcher = ImageStitcher(maxOutputHeight: 24_000)
+    private var stitcher = ImageStitcher(maxOutputHeight: 24_000, direction: .vertical)
     private let stitchingQueue = DispatchQueue(label: "com.clipo.screenshot.stitch", qos: .userInitiated)
     private var hudState: ScrollingCaptureHUDState?
     private var captureRect: CGRect = .zero
+    private var scrollDirection: ScrollDirection = .vertical
+    private var previousRawFrame: CGImage?
     private var unchangedTicksDuringAutoScroll = 0
     private var autoScrollAnchorIndex = 0
     private var lastPreviewRefresh: CFAbsoluteTime = 0
@@ -53,12 +56,14 @@ public final class ScrollingCaptureController {
         self.settings = settings
     }
 
-    public func start(appKitRect: CGRect) {
+    public func start(appKitRect: CGRect, direction: ScrollDirection = .vertical) {
         cancel()
         guard appKitRect.width >= 40, appKitRect.height >= 60 else { return }
 
         self.captureRect = appKitRect
-        stitcher.reset()
+        self.scrollDirection = direction
+        self.stitcher = ImageStitcher(maxOutputHeight: 24_000, direction: direction)
+        self.previousRawFrame = nil
         unchangedTicksDuringAutoScroll = 0
         autoScrollAnchorIndex = 0
         lastPreviewRefresh = 0
@@ -148,11 +153,17 @@ public final class ScrollingCaptureController {
 
     private func processFrame(_ frame: CGImage) async {
         let stitcherRef = self.stitcher
+        let prevFrame = self.previousRawFrame
+        let dir = self.scrollDirection
         let nowForPreview = CFAbsoluteTimeGetCurrent()
         let allowPreviewRender = (nowForPreview - lastPreviewRefresh) >= 0.12
         let result: (StitchAppendResult, CGImage?) = await withCheckedContinuation { cont in
             stitchingQueue.async {
-                let res = stitcherRef.append(frame: frame)
+                var res = stitcherRef.append(frame: frame)
+                if res == .noMatch, let prevFrame,
+                   let visionShift = Self.estimateShiftViaVision(previous: prevFrame, current: frame, direction: dir) {
+                    res = stitcherRef.append(frame: frame, externalShiftHint: visionShift)
+                }
                 var preview: CGImage?
                 let shouldRefreshPreview: Bool
                 switch res {
@@ -169,6 +180,7 @@ public final class ScrollingCaptureController {
                 cont.resume(returning: (res, preview))
             }
         }
+        self.previousRawFrame = frame
 
         guard let state = self.hudState else { return }
         let (appendResult, previewCG) = result
@@ -223,6 +235,29 @@ public final class ScrollingCaptureController {
 
         case .noMatch:
             break
+        }
+    }
+
+    // MARK: - Vision Registration Fallback
+
+    private nonisolated static func estimateShiftViaVision(
+        previous: CGImage,
+        current: CGImage,
+        direction: ScrollDirection
+    ) -> Int? {
+        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: current, options: [:])
+        let handler = VNImageRequestHandler(cgImage: previous, options: [:])
+        do {
+            try handler.perform([request])
+            guard let observation = request.results?.first as? VNImageTranslationAlignmentObservation else {
+                return nil
+            }
+            let tx = observation.alignmentTransform.tx
+            let ty = observation.alignmentTransform.ty
+            let shift = direction == .horizontal ? Int((-tx).rounded()) : Int(ty.rounded())
+            return shift >= 4 ? shift : nil
+        } catch {
+            return nil
         }
     }
 

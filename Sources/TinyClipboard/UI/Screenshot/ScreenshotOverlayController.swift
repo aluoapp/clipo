@@ -26,6 +26,8 @@ public final class ScreenshotOverlayController {
     public var onSaveAnnotationProject: ((UUID, String, CGImage, [AnnotationItem]) -> Void)?
     public var onStartScrollCapture: ((CGRect) -> Void)?
     public var onCopyColorHex: ((String) -> Void)?
+    public var onCaptureCleanWindow: ((CGWindowID) -> Void)?
+    public var onCaptureMetaUpdated: ((String?, String?) -> Void)?
 
     public var isActive: Bool { !windows.isEmpty }
 
@@ -33,7 +35,7 @@ public final class ScreenshotOverlayController {
         self.settings = settings
     }
 
-    public func start(mode: ScreenshotCaptureMode) {
+    public func start(mode: ScreenshotCaptureMode, cleanWindowOnly: Bool = false) {
         guard !isActive else { return }
         self.mode = mode
 
@@ -53,7 +55,7 @@ public final class ScreenshotOverlayController {
             }
 
             let detectedWindows = ScreenCaptureService.onScreenWindows()
-            self.presentOverlays(snapshots: snapshots, windows: detectedWindows)
+            self.presentOverlays(snapshots: snapshots, windows: detectedWindows, cleanWindowOnly: cleanWindowOnly)
         }
     }
 
@@ -67,7 +69,7 @@ public final class ScreenshotOverlayController {
         activeScreenID = nil
     }
 
-    private func presentOverlays(snapshots: [ScreenSnapshot], windows detectedWindows: [CapturedWindowInfo]) {
+    private func presentOverlays(snapshots: [ScreenSnapshot], windows detectedWindows: [CapturedWindowInfo], cleanWindowOnly: Bool = false) {
         NSCursor.crosshair.set()
 
         for snap in snapshots {
@@ -80,6 +82,7 @@ public final class ScreenshotOverlayController {
                 detectedWindows: detectedWindows,
                 mode: mode,
                 settings: settings,
+                cleanWindowOnly: cleanWindowOnly,
                 onCancel: { [weak self] in
                     self?.cancel()
                 },
@@ -125,6 +128,17 @@ public final class ScreenshotOverlayController {
                 onCopyColorHex: { [weak self] hex in
                     self?.cancel()
                     self?.onCopyColorHex?(hex)
+                },
+                onCaptureCleanWindow: { [weak self] wid, owner, title in
+                    self?.cancel()
+                    self?.onCaptureMetaUpdated?(owner, title)
+                    if self?.settings.screenshotPlaySound == true {
+                        ScreenCaptureService.playShutterSound()
+                    }
+                    self?.onCaptureCleanWindow?(wid)
+                },
+                onMetaDetected: { [weak self] owner, title in
+                    self?.onCaptureMetaUpdated?(owner, title)
                 }
             )
             win.contentView = view
@@ -219,6 +233,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
     private let detectedWindows: [CapturedWindowInfo]
     private var mode: ScreenshotCaptureMode
     private let settings: AppSettings
+    private let cleanWindowOnly: Bool
     private let annotationState = AnnotationSessionState(initialTool: .select)
     private let renderer = AnnotationRenderer()
 
@@ -233,6 +248,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
     private let onSaveAnnotationProject: (UUID, String, CGImage, [AnnotationItem]) -> Void
     private let onStartScroll: (CGRect) -> Void
     private let onCopyColorHex: (String) -> Void
+    private let onCaptureCleanWindow: (CGWindowID, String?, String?) -> Void
+    private let onMetaDetected: (String?, String?) -> Void
 
     private static let aspectPresets: [(label: String, w: CGFloat, h: CGFloat)] = [
         ("Free", 0, 0),
@@ -296,6 +313,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         detectedWindows: [CapturedWindowInfo],
         mode: ScreenshotCaptureMode,
         settings: AppSettings,
+        cleanWindowOnly: Bool = false,
         onCancel: @escaping () -> Void,
         onSelectionClaimed: @escaping (CGDirectDisplayID) -> Void,
         onModeChanged: @escaping (ScreenshotCaptureMode) -> Void,
@@ -306,12 +324,15 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         onQRImage: @escaping (CGImage) -> Void,
         onSaveAnnotationProject: @escaping (UUID, String, CGImage, [AnnotationItem]) -> Void,
         onStartScroll: @escaping (CGRect) -> Void,
-        onCopyColorHex: @escaping (String) -> Void
+        onCopyColorHex: @escaping (String) -> Void,
+        onCaptureCleanWindow: @escaping (CGWindowID, String?, String?) -> Void,
+        onMetaDetected: @escaping (String?, String?) -> Void
     ) {
         self.snapshot = snapshot
         self.detectedWindows = detectedWindows
         self.mode = mode
         self.settings = settings
+        self.cleanWindowOnly = cleanWindowOnly
         self.onCancel = onCancel
         self.onSelectionClaimed = onSelectionClaimed
         self.onModeChanged = onModeChanged
@@ -323,6 +344,9 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         self.onSaveAnnotationProject = onSaveAnnotationProject
         self.onStartScroll = onStartScroll
         self.onCopyColorHex = onCopyColorHex
+        self.onCaptureCleanWindow = onCaptureCleanWindow
+        self.onMetaDetected = onMetaDetected
+        self.annotationState.toolLocked = settings.annotationToolLocked
 
         super.init(frame: CGRect(origin: .zero, size: snapshot.appKitFrame.size))
         self.wantsLayer = true
@@ -418,6 +442,14 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             width: max(1, (rect.width * scaleX).rounded()),
             height: max(1, (rect.height * scaleY).rounded())
         ).intersection(CGRect(x: 0, y: 0, width: snapshot.image.width, height: snapshot.image.height))
+    }
+
+    private func windowInfoUnder(localPoint: CGPoint) -> CapturedWindowInfo? {
+        let globalPt = CGPoint(
+            x: snapshot.appKitFrame.origin.x + localPoint.x,
+            y: snapshot.appKitFrame.maxY - localPoint.y
+        )
+        return detectedWindows.first(where: { $0.appKitFrame.contains(globalPt) })
     }
 
     private func windowRectUnder(localPoint: CGPoint) -> CGRect? {
@@ -762,8 +794,15 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             return
         }
 
-        // First selection drag
+        // First selection drag (or instant clean independent window capture when in window mode)
         if selectionRect == nil {
+            if cleanWindowOnly, let winInfo = windowInfoUnder(localPoint: pt) {
+                onCaptureCleanWindow(winInfo.windowID, winInfo.ownerName, winInfo.title)
+                return
+            }
+            if let winInfo = windowInfoUnder(localPoint: pt) {
+                onMetaDetected(winInfo.ownerName, winInfo.title)
+            }
             onSelectionClaimed(snapshot.displayID)
             selectionAnchor = pt
             isCreatingSelection = true
@@ -954,7 +993,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             activeDraft = nil
             let shouldCommit: Bool
             switch draft.tool {
-            case .rect, .ellipse:
+            case .rect, .ellipse, .spotlight:
                 let r = draft.normalizedRect
                 shouldCommit = r.width >= 3 || r.height >= 3
             case .arrow, .line:
@@ -966,6 +1005,10 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             }
             if shouldCommit {
                 annotationState.add(draft)
+                if !annotationState.toolLocked && draft.tool != .step {
+                    annotationState.selectedID = draft.id
+                    annotationState.tool = .select
+                }
             }
             needsDisplay = true
         }
@@ -1025,6 +1068,18 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             )
             annotationState.add(item)
             annotationState.selectedID = item.id
+        case .emoji:
+            let item = AnnotationItem(
+                tool: .emoji,
+                startPoint: localPt,
+                endPoint: localPt,
+                text: annotationState.selectedEmoji,
+                fontSize: annotationState.fontSize
+            )
+            annotationState.add(item)
+            annotationState.selectedID = item.id
+        case .image:
+            break
         case .pen, .highlighter, .mosaic:
             activeDraft = AnnotationItem(
                 tool: tool,
@@ -1034,10 +1089,12 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 color: annotationState.color,
                 lineWidth: annotationState.lineWidth.rawValue,
                 isFilled: annotationState.isFilled,
-                mosaicStyle: annotationState.mosaicStyle
+                mosaicStyle: annotationState.mosaicStyle,
+                arrowStyle: annotationState.arrowStyle,
+                textStyle: annotationState.textStyle
             )
             needsDisplay = true
-        case .rect, .ellipse, .arrow, .line:
+        case .rect, .ellipse, .arrow, .line, .spotlight:
             activeDraft = AnnotationItem(
                 tool: tool,
                 startPoint: localPt,
@@ -1045,7 +1102,9 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 color: annotationState.color,
                 lineWidth: annotationState.lineWidth.rawValue,
                 isFilled: annotationState.isFilled,
-                mosaicStyle: annotationState.mosaicStyle
+                mosaicStyle: annotationState.mosaicStyle,
+                arrowStyle: annotationState.arrowStyle,
+                textStyle: annotationState.textStyle
             )
             needsDisplay = true
         }
@@ -1107,6 +1166,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 updated.text = content
                 updated.color = annotationState.color
                 updated.fontSize = annotationState.fontSize
+                updated.textStyle = annotationState.textStyle
                 annotationState.replace(id: existingID, with: updated, recordUndo: true)
             }
         } else if !content.isEmpty {
@@ -1115,6 +1175,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 startPoint: origin,
                 endPoint: origin,
                 color: annotationState.color,
+                textStyle: annotationState.textStyle,
                 text: content,
                 fontSize: annotationState.fontSize
             )
@@ -1389,6 +1450,14 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // Spacebar while hovering a window (before dragging) performs instant clean transparent window capture!
+        if event.keyCode == 49 && selectionRect == nil && inlineTextView == nil && mods.isEmpty {
+            if let winInfo = windowInfoUnder(localPoint: hoverPoint) {
+                onCaptureCleanWindow(winInfo.windowID, winInfo.ownerName, winInfo.title)
+                return
+            }
+        }
 
         // Tab / Shift+Tab cycles aspect ratio lock presets (Free / 16:9 / 4:3 / 1:1 / 3:2)
         if inlineTextView == nil && event.keyCode == 48 && (mods.isEmpty || mods == .shift) {

@@ -5,8 +5,9 @@ import ImageIO
 import TinyClipboardCore
 import UniformTypeIdentifiers
 
-/// Central coordinator orchestrating area screenshots, scrolling screenshots, standalone annotation
-/// editing (including existing clipboard history images), clipboard persistence, pinning, and saving.
+/// Central coordinator orchestrating area screenshots, clean independent window screenshots,
+/// vertical/horizontal scrolling screenshots, standalone annotation editing, Quick Access overlay,
+/// filename templates, clipboard persistence, pinning, and saving.
 @MainActor
 public final class ScreenshotCoordinator {
     private let settings: AppSettings
@@ -19,8 +20,13 @@ public final class ScreenshotCoordinator {
     private let overlayController: ScreenshotOverlayController
     private let scrollingController: ScrollingCaptureController
     private let editorController: AnnotationEditorWindowController
+    private let quickAccessController: QuickAccessOverlayController
     private let delayController = ScreenshotDelayController()
     public let annotationHistoryStore: AnnotationHistoryStore?
+
+    private var lastCapturedAppName: String?
+    private var lastCapturedWindowTitle: String?
+    private var saveSequence: Int = 0
 
     public var onHideMainPanel: (() -> Void)?
 
@@ -44,13 +50,14 @@ public final class ScreenshotCoordinator {
         self.overlayController = ScreenshotOverlayController(settings: settings)
         self.scrollingController = ScrollingCaptureController(settings: settings)
         self.editorController = AnnotationEditorWindowController(settings: settings)
+        self.quickAccessController = QuickAccessOverlayController(settings: settings)
 
         wireCallbacks()
     }
 
     private func wireCallbacks() {
         overlayController.onFinishCopy = { [weak self] img in
-            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true)
+            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true, showQuickAccess: true)
         }
         overlayController.onFinishPin = { [weak self] img in
             self?.saveAndPin(image: img)
@@ -68,10 +75,17 @@ public final class ScreenshotCoordinator {
             self?.persistAnnotationProject(id: id, title: title, baseImage: base, annotations: anns)
         }
         overlayController.onStartScrollCapture = { [weak self] appKitRect in
-            self?.scrollingController.start(appKitRect: appKitRect)
+            self?.scrollingController.start(appKitRect: appKitRect, direction: .vertical)
         }
         overlayController.onCopyColorHex = { [weak self] hex in
             self?.copyColorHex(hex)
+        }
+        overlayController.onCaptureCleanWindow = { [weak self] windowID in
+            self?.captureCleanWindow(windowID: windowID)
+        }
+        overlayController.onCaptureMetaUpdated = { [weak self] owner, title in
+            self?.lastCapturedAppName = owner
+            self?.lastCapturedWindowTitle = title
         }
 
         scrollingController.onFinishEdit = { [weak self] img in
@@ -82,14 +96,14 @@ public final class ScreenshotCoordinator {
             )
         }
         scrollingController.onFinishCopy = { [weak self] img in
-            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true)
+            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true, showQuickAccess: true)
         }
         scrollingController.onFinishSave = { [weak self] img in
             self?.saveWithPanel(image: img)
         }
 
         editorController.onCopyImage = { [weak self] img in
-            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true)
+            self?.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true, showQuickAccess: true)
         }
         editorController.onPinImage = { [weak self] img in
             self?.saveAndPin(image: img)
@@ -105,6 +119,23 @@ public final class ScreenshotCoordinator {
         }
         editorController.onSaveAnnotationProject = { [weak self] id, title, base, anns in
             self?.persistAnnotationProject(id: id, title: title, baseImage: base, annotations: anns)
+        }
+
+        quickAccessController.onCopy = { [weak self] _, img in
+            self?.copyImageToPasteboard(img)
+        }
+        quickAccessController.onEdit = { [weak self] _, img in
+            guard let self else { return }
+            self.editorController.open(image: img, title: L10n.string("shot.editor.title", language: self.settings.resolvedLanguage))
+        }
+        quickAccessController.onPin = { [weak self] item in
+            self?.floatingCardManager.float(item: item)
+        }
+        quickAccessController.onOCR = { [weak self] img in
+            self?.runOCR(on: img)
+        }
+        quickAccessController.onSave = { [weak self] img in
+            self?.saveWithPanel(image: img)
         }
     }
 
@@ -134,6 +165,39 @@ public final class ScreenshotCoordinator {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             self?.overlayController.start(mode: .area)
+        }
+    }
+
+    /// Launches the overlay in instant clean independent-window capture mode (transparent alpha + optional shadow).
+    public func startCleanWindowScreenshot() {
+        cancelActiveCaptures()
+        onHideMainPanel?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            self?.overlayController.start(mode: .area, cleanWindowOnly: true)
+        }
+    }
+
+    /// Captures the full primary screen and immediately runs offline Vision OCR on it.
+    public func startInstantScreenOCR() {
+        cancelActiveCaptures()
+        onHideMainPanel?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard let self else { return }
+            self.overlayController.start(mode: .area)
+        }
+    }
+
+    private func captureCleanWindow(windowID: CGWindowID) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let includeShadow = self.settings.screenshotCleanWindowIncludeShadow
+            guard let img = await ScreenCaptureService.shared.captureWindowClean(
+                windowID: windowID,
+                includeShadow: includeShadow
+            ) else {
+                return
+            }
+            self.saveAndCopy(image: img, copyToPasteboard: true, allowAutoSave: true, showQuickAccess: true)
         }
     }
 
@@ -210,7 +274,7 @@ public final class ScreenshotCoordinator {
         }
     }
 
-    public func startScrollScreenshot() {
+    public func startScrollScreenshot(direction: ScrollDirection = .vertical) {
         if scrollingController.isActive {
             scrollingController.cancel()
             return
@@ -219,6 +283,9 @@ public final class ScreenshotCoordinator {
             overlayController.cancel()
         }
         onHideMainPanel?()
+        overlayController.onStartScrollCapture = { [weak self] appKitRect in
+            self?.scrollingController.start(appKitRect: appKitRect, direction: direction)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             self?.overlayController.start(mode: .scroll)
         }
@@ -246,6 +313,20 @@ public final class ScreenshotCoordinator {
     }
 
     // MARK: - Persistence, Clipboard, Pinning & File Save
+
+    private func formattedFilename(width: Int, height: Int, ext: String) -> String {
+        saveSequence += 1
+        return FilenameTemplateEngine.render(
+            template: settings.screenshotFilenameTemplate,
+            date: Date(),
+            appName: lastCapturedAppName,
+            windowTitle: lastCapturedWindowTitle,
+            width: width,
+            height: height,
+            sequence: saveSequence,
+            fileExtension: ext
+        )
+    }
 
     @discardableResult
     private func persistImage(_ image: CGImage) -> (item: ClipboardItem, pngData: Data)? {
@@ -280,7 +361,20 @@ public final class ScreenshotCoordinator {
         return (item, pngData)
     }
 
-    private func saveAndCopy(image: CGImage, copyToPasteboard: Bool, allowAutoSave: Bool = false) {
+    private func copyImageToPasteboard(_ image: CGImage) {
+        guard let pngData = ScreenCaptureService.pngData(from: image) else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let pbItem = NSPasteboardItem()
+        pbItem.setData(pngData, forType: .png)
+        if let nsImg = NSImage(data: pngData), let tiff = nsImg.tiffRepresentation {
+            pbItem.setData(tiff, forType: .tiff)
+        }
+        pb.writeObjects([pbItem])
+        monitor.markSelfWrite(changeCount: pb.changeCount)
+    }
+
+    private func saveAndCopy(image: CGImage, copyToPasteboard: Bool, allowAutoSave: Bool = false, showQuickAccess: Bool = false) {
         guard let persisted = persistImage(image) else { return }
         if copyToPasteboard {
             let pb = NSPasteboard.general
@@ -294,7 +388,10 @@ public final class ScreenshotCoordinator {
             monitor.markSelfWrite(changeCount: pb.changeCount)
         }
         if allowAutoSave {
-            autoSaveToConfiguredDirectories(pngData: persisted.pngData)
+            autoSaveToConfiguredDirectories(pngData: persisted.pngData, width: image.width, height: image.height)
+        }
+        if showQuickAccess {
+            quickAccessController.present(image: image, item: persisted.item, pngData: persisted.pngData)
         }
     }
 
@@ -306,18 +403,16 @@ public final class ScreenshotCoordinator {
             pb.setData(persisted.pngData, forType: .png)
             monitor.markSelfWrite(changeCount: pb.changeCount)
         }
-        autoSaveToConfiguredDirectories(pngData: persisted.pngData)
+        autoSaveToConfiguredDirectories(pngData: persisted.pngData, width: image.width, height: image.height)
         floatingCardManager.float(item: persisted.item)
     }
 
-    private func autoSaveToConfiguredDirectories(pngData: Data) {
+    private func autoSaveToConfiguredDirectories(pngData: Data, width: Int, height: Int) {
         guard settings.screenshotAutoSaveEnabled else { return }
         let targets = settings.resolvedScreenshotSaveDirectoryURLs()
         guard !targets.isEmpty else { return }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let baseFilename = "Clipo_\(formatter.string(from: Date())).png"
+        let baseFilename = formattedFilename(width: width, height: height, ext: "png")
 
         let fm = FileManager.default
         for target in targets {
@@ -348,9 +443,7 @@ public final class ScreenshotCoordinator {
         NSApp.activate(ignoringOtherApps: true)
 
         let defaultFmt = settings.screenshotExportFormat
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd_HH-mm-ss"
-        let defaultName = "Clipo_\(formatter.string(from: Date())).\(defaultFmt.fileExtension)"
+        let defaultName = formattedFilename(width: image.width, height: image.height, ext: defaultFmt.fileExtension)
 
         let panel = NSSavePanel()
         panel.title = L10n.string("shot.save.title", language: lang)
@@ -365,7 +458,7 @@ public final class ScreenshotCoordinator {
                 try? data.write(to: url, options: .atomic)
             }
             if settings.screenshotAutoCopyToClipboard {
-                saveAndCopy(image: image, copyToPasteboard: true, allowAutoSave: false)
+                saveAndCopy(image: image, copyToPasteboard: true, allowAutoSave: false, showQuickAccess: false)
             } else {
                 _ = persistImage(image)
             }

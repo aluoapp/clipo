@@ -45,6 +45,17 @@
     <array>
         <string>_clipo-sync._tcp</string>
     </array>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.clipo.app</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>clipo</string>
+            </array>
+        </dict>
+    </array>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
     <key>NSSupportsSuddenTermination</key>

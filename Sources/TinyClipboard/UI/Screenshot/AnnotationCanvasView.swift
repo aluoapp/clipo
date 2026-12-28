@@ -4,12 +4,11 @@ import CoreGraphics
 import Foundation
 import TinyClipboardCore
 
-/// Reusable flipped AppKit view for drawing, selecting, dragging, and inline text-editing annotations
-/// over a captured `CGImage`. Used in both the standalone editor window (scrolling screenshots & clipboard
-/// image editing) and as the core rendering engine for the live selection overlay.
+/// Reusable flipped AppKit view for drawing, selecting, dragging, snapping, crop-selecting,
+/// sticker pasting, and inline text-editing annotations over a captured `CGImage`.
 @MainActor
 public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
-    public let baseImage: CGImage
+    public private(set) var baseImage: CGImage
     public let state: AnnotationSessionState
     public let renderer = AnnotationRenderer()
 
@@ -18,6 +17,20 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     private var draggingOriginalItem: AnnotationItem?
     private var dragStartPoint: CGPoint = .zero
     private var didPushUndoForDrag = false
+    private var activeSnapGuides: [AnnotationSnapGuide] = []
+
+    // Interactive Crop mode inside editor
+    public var isCropMode: Bool = false {
+        didSet {
+            cropSelection = nil
+            cropDragStart = nil
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+    public private(set) var cropSelection: CGRect?
+    private var cropDragStart: CGPoint?
+    public var onCropChanged: ((CGRect?) -> Void)?
 
     private var inlineTextView: NSTextView?
     private var inlineTextOrigin: CGPoint = .zero
@@ -54,6 +67,13 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 self.window?.invalidateCursorRects(for: self)
             }
             .store(in: &cancellables)
+
+        state.$isCropping
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] cropping in
+                self?.isCropMode = cropping
+            }
+            .store(in: &cancellables)
     }
 
     @available(*, unavailable)
@@ -61,21 +81,80 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         fatalError("init(coder:) has not been implemented")
     }
 
-    public func renderFinalImage() -> CGImage? {
+    /// Replaces the canvas base image (used for Crop / Rotate / Flip / Resize inside editor).
+    public func replaceBaseImage(_ newImage: CGImage, newLogicalSize: CGSize, clearAnnotations: Bool = false) {
         commitInlineTextIfNeeded()
-        return renderer.renderCompositeImage(
+        baseImage = newImage
+        renderer.invalidateCache()
+        setFrameSize(newLogicalSize)
+        if clearAnnotations {
+            state.loadInitialAnnotations([])
+        }
+        needsDisplay = true
+    }
+
+    /// Inserts an image sticker centered on the canvas (from file picker or Cmd+V paste).
+    public func insertImageSticker(_ cgImage: CGImage) {
+        guard let pngData = ScreenCaptureService.pngData(from: cgImage) else { return }
+        let maxDim = min(bounds.width, bounds.height) * 0.45
+        let aspect = CGFloat(cgImage.width) / max(1, CGFloat(cgImage.height))
+        let w = min(maxDim, CGFloat(cgImage.width))
+        let h = w / max(0.05, aspect)
+        let origin = CGPoint(x: (bounds.width - w) * 0.5, y: (bounds.height - h) * 0.5)
+        let item = AnnotationItem(
+            tool: .image,
+            startPoint: origin,
+            endPoint: CGPoint(x: origin.x + w, y: origin.y + h),
+            imagePNGData: pngData
+        )
+        state.add(item)
+        state.selectedID = item.id
+        needsDisplay = true
+    }
+
+    /// Renders composite annotations (and optional procedural background beautification).
+    public func renderFinalImage(includeBackground: Bool = true) -> CGImage? {
+        commitInlineTextIfNeeded()
+        guard let annotated = renderer.renderCompositeImage(
             baseImage: baseImage,
             annotations: state.annotations,
             logicalCanvasSize: bounds.size
-        )
+        ) else {
+            return nil
+        }
+        if includeBackground && state.backgroundSettings.isEnabled {
+            return AnnotationRenderer.renderWithBackground(
+                image: annotated,
+                settings: state.backgroundSettings
+            ) ?? annotated
+        }
+        return annotated
+    }
+
+    /// Returns the pixel rect in `baseImage` coordinates for the current interactive crop selection.
+    public func cropPixelRect() -> CGRect? {
+        guard let sel = cropSelection, sel.width >= 8, sel.height >= 8 else { return nil }
+        let scaleX = CGFloat(baseImage.width) / max(1, bounds.width)
+        let scaleY = CGFloat(baseImage.height) / max(1, bounds.height)
+        let pxRect = CGRect(
+            x: (sel.origin.x * scaleX).rounded(),
+            y: (sel.origin.y * scaleY).rounded(),
+            width: (sel.width * scaleX).rounded(),
+            height: (sel.height * scaleY).rounded()
+        ).intersection(CGRect(x: 0, y: 0, width: baseImage.width, height: baseImage.height))
+        return (pxRect.width >= 8 && pxRect.height >= 8) ? pxRect : nil
     }
 
     public override func resetCursorRects() {
         let cursor: NSCursor
-        switch state.tool {
-        case .select: cursor = .arrow
-        case .text: cursor = .iBeam
-        default: cursor = .crosshair
+        if isCropMode {
+            cursor = .crosshair
+        } else {
+            switch state.tool {
+            case .select: cursor = .arrow
+            case .text: cursor = .iBeam
+            default: cursor = .crosshair
+            }
         }
         addCursorRect(bounds, cursor: cursor)
     }
@@ -84,7 +163,6 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         super.draw(dirtyRect)
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
-        // Draw base image upright inside flipped NSView
         ctx.saveGState()
         ctx.translateBy(x: 0, y: bounds.height)
         ctx.scaleBy(x: 1, y: -1)
@@ -100,6 +178,59 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             in: ctx,
             canvasSize: bounds.size
         )
+
+        // Alignment snap guides while dragging an annotation
+        if !activeSnapGuides.isEmpty {
+            ctx.saveGState()
+            ctx.setStrokeColor(NSColor.systemPink.withAlphaComponent(0.92).cgColor)
+            ctx.setLineWidth(1.0)
+            ctx.setLineDash(phase: 0, lengths: [4, 3])
+            for guide in activeSnapGuides {
+                switch guide.axis {
+                case .vertical:
+                    ctx.move(to: CGPoint(x: guide.position, y: 0))
+                    ctx.addLine(to: CGPoint(x: guide.position, y: bounds.height))
+                case .horizontal:
+                    ctx.move(to: CGPoint(x: 0, y: guide.position))
+                    ctx.addLine(to: CGPoint(x: bounds.width, y: guide.position))
+                }
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+        }
+
+        // Interactive Crop overlay
+        if isCropMode {
+            ctx.saveGState()
+            let mask = CGMutablePath()
+            mask.addRect(bounds)
+            if let sel = cropSelection, sel.width > 1, sel.height > 1 {
+                mask.addRect(sel)
+            }
+            ctx.addPath(mask)
+            ctx.setFillColor(CGColor(gray: 0, alpha: 0.48))
+            ctx.fillPath(using: .evenOdd)
+
+            if let sel = cropSelection, sel.width > 1, sel.height > 1 {
+                ctx.setStrokeColor(NSColor.white.cgColor)
+                ctx.setLineWidth(1.75)
+                ctx.stroke(sel)
+
+                // Rule of thirds guide lines
+                ctx.setStrokeColor(NSColor.white.withAlphaComponent(0.45).cgColor)
+                ctx.setLineWidth(0.75)
+                for i in 1...2 {
+                    let gx = sel.minX + sel.width * CGFloat(i) / 3.0
+                    let gy = sel.minY + sel.height * CGFloat(i) / 3.0
+                    ctx.move(to: CGPoint(x: gx, y: sel.minY))
+                    ctx.addLine(to: CGPoint(x: gx, y: sel.maxY))
+                    ctx.move(to: CGPoint(x: sel.minX, y: gy))
+                    ctx.addLine(to: CGPoint(x: sel.maxX, y: gy))
+                }
+                ctx.strokePath()
+            }
+            ctx.restoreGState()
+        }
     }
 
     // MARK: - Pointer Handling
@@ -108,12 +239,18 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else { return }
 
+        if isCropMode {
+            cropDragStart = point
+            cropSelection = CGRect(origin: point, size: .zero)
+            onCropChanged?(nil)
+            needsDisplay = true
+            return
+        }
+
         if state.tool != .text {
             commitInlineTextIfNeeded()
         }
 
-        // Allow directly selecting & dragging any existing non-freehand annotation
-        // even while a drawing tool (rect / arrow / step / text) is active.
         if state.tool != .pen && state.tool != .highlighter && state.tool != .mosaic {
             if let hit = state.annotations.reversed().first(where: { $0.hitTest(point: point) }) {
                 state.selectedID = hit.id
@@ -125,6 +262,7 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 draggingOriginalItem = hit
                 dragStartPoint = point
                 didPushUndoForDrag = false
+                activeSnapGuides = []
                 needsDisplay = true
                 return
             }
@@ -154,6 +292,29 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             state.add(stepItem)
             state.selectedID = stepItem.id
 
+        case .emoji:
+            let emojiItem = AnnotationItem(
+                tool: .emoji,
+                startPoint: point,
+                endPoint: point,
+                text: state.selectedEmoji,
+                fontSize: state.fontSize
+            )
+            state.add(emojiItem)
+            state.selectedID = emojiItem.id
+
+        case .image:
+            // Clicking canvas with Image tool opens a quick sticker picker
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = [.png, .jpeg, .heic, .webP, .tiff]
+            panel.allowsMultipleSelection = false
+            panel.canChooseDirectories = false
+            if panel.runModal() == .OK,
+               let url = panel.url,
+               let cg = VisionOCRService.loadCGImage(from: url) {
+                insertImageSticker(cg)
+            }
+
         case .pen, .highlighter, .mosaic:
             dragStartPoint = point
             activeDraft = AnnotationItem(
@@ -164,11 +325,13 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 color: state.color,
                 lineWidth: state.lineWidth.rawValue,
                 isFilled: state.isFilled,
-                mosaicStyle: state.mosaicStyle
+                mosaicStyle: state.mosaicStyle,
+                arrowStyle: state.arrowStyle,
+                textStyle: state.textStyle
             )
             needsDisplay = true
 
-        case .rect, .ellipse, .arrow, .line:
+        case .rect, .ellipse, .arrow, .line, .spotlight:
             dragStartPoint = point
             activeDraft = AnnotationItem(
                 tool: state.tool,
@@ -177,7 +340,9 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 color: state.color,
                 lineWidth: state.lineWidth.rawValue,
                 isFilled: state.isFilled,
-                mosaicStyle: state.mosaicStyle
+                mosaicStyle: state.mosaicStyle,
+                arrowStyle: state.arrowStyle,
+                textStyle: state.textStyle
             )
             needsDisplay = true
         }
@@ -186,16 +351,37 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     public override func mouseDragged(with event: NSEvent) {
         let point = clampedPoint(convert(event.locationInWindow, from: nil))
 
+        if isCropMode, let start = cropDragStart {
+            cropSelection = CGRect(
+                x: min(start.x, point.x),
+                y: min(start.y, point.y),
+                width: abs(point.x - start.x),
+                height: abs(point.y - start.y)
+            )
+            onCropChanged?(cropSelection)
+            needsDisplay = true
+            return
+        }
+
         if let id = draggingAnnotationID, let original = draggingOriginalItem {
             NSCursor.closedHand.set()
-            let dx = point.x - dragStartPoint.x
-            let dy = point.y - dragStartPoint.y
-            if !didPushUndoForDrag && (abs(dx) > 1.5 || abs(dy) > 1.5) {
+            let rawDX = point.x - dragStartPoint.x
+            let rawDY = point.y - dragStartPoint.y
+            if !didPushUndoForDrag && (abs(rawDX) > 1.5 || abs(rawDY) > 1.5) {
                 state.pushSnapshotForUndo()
                 didPushUndoForDrag = true
             }
             if didPushUndoForDrag {
-                state.replace(id: id, with: original.translated(by: CGPoint(x: dx, y: dy)), recordUndo: false)
+                let candidate = original.translated(by: CGPoint(x: rawDX, y: rawDY))
+                let otherBoxes = state.annotations.filter { $0.id != id }.map(\.boundingBox)
+                let snapRes = AnnotationSnapper.snap(
+                    movingBox: candidate.boundingBox,
+                    canvasSize: bounds.size,
+                    otherBoxes: otherBoxes
+                )
+                activeSnapGuides = snapRes.guides
+                let finalItem = original.translated(by: CGPoint(x: rawDX + snapRes.delta.x, y: rawDY + snapRes.delta.y))
+                state.replace(id: id, with: finalItem, recordUndo: false)
             }
             return
         }
@@ -215,10 +401,22 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     }
 
     public override func mouseUp(with event: NSEvent) {
+        if isCropMode {
+            cropDragStart = nil
+            if let sel = cropSelection, sel.width < 8 || sel.height < 8 {
+                cropSelection = nil
+            }
+            onCropChanged?(cropSelection)
+            needsDisplay = true
+            return
+        }
+
         if draggingAnnotationID != nil {
             draggingAnnotationID = nil
             draggingOriginalItem = nil
             didPushUndoForDrag = false
+            activeSnapGuides = []
+            needsDisplay = true
             window?.invalidateCursorRects(for: self)
             return
         }
@@ -228,19 +426,23 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
 
         let shouldCommit: Bool
         switch draft.tool {
-        case .rect, .ellipse:
+        case .rect, .ellipse, .spotlight:
             let r = draft.normalizedRect
             shouldCommit = r.width >= 3 || r.height >= 3
         case .arrow, .line:
             shouldCommit = hypot(draft.endPoint.x - draft.startPoint.x, draft.endPoint.y - draft.startPoint.y) >= 4
         case .pen, .highlighter, .mosaic:
             shouldCommit = !draft.points.isEmpty
-        case .text, .step, .select:
+        case .text, .step, .select, .emoji, .image:
             shouldCommit = false
         }
 
         if shouldCommit {
             state.add(draft)
+            if !state.toolLocked && draft.tool != .step {
+                state.selectedID = draft.id
+                state.tool = .select
+            }
         }
         needsDisplay = true
     }
@@ -302,6 +504,7 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 updated.text = content
                 updated.color = state.color
                 updated.fontSize = state.fontSize
+                updated.textStyle = state.textStyle
                 state.replace(id: existingID, with: updated, recordUndo: true)
             }
         } else if !content.isEmpty {
@@ -310,6 +513,7 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
                 startPoint: origin,
                 endPoint: origin,
                 color: state.color,
+                textStyle: state.textStyle,
                 text: content,
                 fontSize: state.fontSize
             )
@@ -352,9 +556,9 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
     // MARK: - Keyboard Shortcuts
 
     public override func keyDown(with event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
-        if flags.contains(.command) && event.charactersIgnoringModifiers?.lowercased() == "z" {
+        if flags.contains(.command) && (event.keyCode == 6 || event.charactersIgnoringModifiers?.lowercased() == "z") {
             if flags.contains(.shift) {
                 state.redo()
             } else {
@@ -363,25 +567,37 @@ public final class AnnotationCanvasView: NSView, NSTextViewDelegate {
             return
         }
 
-        if event.keyCode == 51 || event.keyCode == 117 { // Backspace / Forward Delete
+        // Cmd+V pastes an image sticker directly onto the canvas
+        if flags.contains(.command) && (event.keyCode == 9 || event.charactersIgnoringModifiers?.lowercased() == "v") {
+            if let nsImg = NSImage(pasteboard: NSPasteboard.general),
+               let cg = nsImg.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                insertImageSticker(cg)
+                return
+            }
+        }
+
+        if event.keyCode == 51 || event.keyCode == 117 {
             if state.selectedID != nil {
                 state.deleteSelected()
                 return
             }
         }
 
-        if let ch = event.charactersIgnoringModifiers?.lowercased(), !flags.contains(.command) {
-            switch ch {
-            case "v": state.tool = .select; return
-            case "1", "r": state.tool = .rect; return
-            case "2", "o": state.tool = .ellipse; return
-            case "3", "a": state.tool = .arrow; return
-            case "4", "l": state.tool = .line; return
-            case "5", "p": state.tool = .pen; return
-            case "6", "h": state.tool = .highlighter; return
-            case "7", "m": state.tool = .mosaic; return
-            case "8", "t": state.tool = .text; return
-            case "9", "n": state.tool = .step; return
+        if flags.isEmpty {
+            switch event.keyCode {
+            case 9: state.tool = .select; return     // V
+            case 18, 15: state.tool = .rect; return  // 1 / R
+            case 19, 31: state.tool = .ellipse; return // 2 / O
+            case 20, 0: state.tool = .arrow; return  // 3 / A
+            case 21, 37: state.tool = .line; return  // 4 / L
+            case 23, 35: state.tool = .pen; return   // 5 / P
+            case 22, 4: state.tool = .highlighter; return // 6 / H
+            case 26, 46: state.tool = .mosaic; return // 7 / M
+            case 28, 17: state.tool = .text; return  // 8 / T
+            case 25, 45: state.tool = .step; return  // 9 / N
+            case 29: state.tool = .spotlight; return // 0
+            case 14: state.tool = .emoji; return     // E
+            case 34: state.tool = .image; return     // I
             default: break
             }
         }

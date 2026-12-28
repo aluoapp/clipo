@@ -1182,5 +1182,112 @@ runTest("AnnotationHistoryStore, WidgetSnapshotStore & DiagnosticsReport") {
     try check(json.count > 40, "Diagnostics JSON export failed")
 }
 
+runTest("FilenameTemplateEngine tokens & sanitization") {
+    var comps = DateComponents()
+    comps.year = 2026; comps.month = 12; comps.day = 28
+    comps.hour = 9; comps.minute = 5; comps.second = 3
+    comps.timeZone = TimeZone.current
+    let sampleDate = Calendar.current.date(from: comps)!
+
+    let out = FilenameTemplateEngine.render(
+        template: "{app}/{window}_{date}_{time}_{w}x{h}_{seq}",
+        date: sampleDate,
+        appName: "My:App",
+        windowTitle: "Doc?1",
+        width: 1200,
+        height: 800,
+        sequence: 7,
+        fileExtension: "png"
+    )
+    try check(!out.contains("/") && !out.contains(":") && !out.contains("?"), "Sanitizer must strip illegal filename chars: \(out)")
+    try check(out.hasSuffix(".png"), "Must append extension: \(out)")
+    try check(out.contains("1200x800") && out.contains("07"), "Must substitute dimensions and seq: \(out)")
+
+    let emptyWin = FilenameTemplateEngine.render(
+        template: "Clipo_{window}_{date}",
+        date: sampleDate,
+        appName: nil,
+        windowTitle: "",
+        fileExtension: "heic"
+    )
+    try check(!emptyWin.contains("__") && emptyWin.hasSuffix(".heic"), "Should collapse repeated underscores: \(emptyWin)")
+}
+
+runTest("AnnotationSnapper centers & sibling edges") {
+    let res = AnnotationSnapper.snap(
+        movingBox: CGRect(x: 197, y: 100, width: 100, height: 60),
+        canvasSize: CGSize(width: 500, height: 400),
+        otherBoxes: [CGRect(x: 20, y: 103, width: 80, height: 60)],
+        threshold: 6
+    )
+    try check(abs(res.delta.x - 3.0) < 0.01, "Expected snap delta x=+3 to canvas center 250, got \(res.delta.x)")
+    try check(abs(res.delta.y - 3.0) < 0.01, "Expected snap delta y=+3 to sibling top 103, got \(res.delta.y)")
+    try check(res.guides.count == 2, "Expected both vertical & horizontal guides")
+}
+
+runTest("ClipoURLCommand parsing & validation") {
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://capture-area?delay=3")!) == .captureArea(delaySeconds: 3), "area delay")
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://capture-window")!) == .captureWindow, "window")
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://scroll?direction=horizontal")!) == .captureScroll(horizontal: true), "horizontal scroll")
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://toggle-desktop-icons")!) == .toggleDesktopIcons, "desktop icons")
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://unknown-action")!) == nil, "unknown rejected")
+    try check(ClipoURLCommand.parse(url: URL(string: "https://example.com/capture-area")!) == nil, "non-clipo scheme rejected")
+}
+
+runTest("AnnotationItem backward-compatible JSON decode") {
+    let legacyJSON = """
+    {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "tool": "arrow",
+      "startPoint": [10, 20],
+      "endPoint": [100, 120],
+      "points": [],
+      "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1},
+      "lineWidth": 4.5,
+      "isFilled": false,
+      "mosaicStyle": "pixelate",
+      "text": "",
+      "fontSize": 18,
+      "stepNumber": 1
+    }
+    """.data(using: .utf8)!
+    let decoded = try JSONDecoder().decode(AnnotationItem.self, from: legacyJSON)
+    try check(decoded.arrowStyle == .standard && decoded.textStyle == .standard && decoded.opacity == 1.0, "Legacy defaults failed")
+}
+
+runTest("ImageStitcher horizontal stitching direction") {
+    let totalW = 600, h = 240, viewW = 280
+    let cs = CGColorSpaceCreateDeviceRGB()
+    let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+    guard let canvasCtx = CGContext(data: nil, width: totalW, height: h, bitsPerComponent: 8, bytesPerRow: totalW * 4, space: cs, bitmapInfo: info) else {
+        throw NSError(domain: "test", code: 1)
+    }
+    canvasCtx.setFillColor(CGColor(gray: 1, alpha: 1))
+    canvasCtx.fill(CGRect(x: 0, y: 0, width: totalW, height: h))
+    for i in 0..<20 {
+        let x = CGFloat(i * 30)
+        canvasCtx.setFillColor(CGColor(red: CGFloat((i * 53) % 255) / 255.0, green: CGFloat((i * 97) % 255) / 255.0, blue: CGFloat((i * 151) % 255) / 255.0, alpha: 1))
+        canvasCtx.fill(CGRect(x: x + 4, y: CGFloat((i * 37) % 140) + 12, width: 18, height: 60))
+    }
+    guard let full = canvasCtx.makeImage(),
+          let f1 = full.cropping(to: CGRect(x: 0, y: 0, width: viewW, height: h)),
+          let f2 = full.cropping(to: CGRect(x: 100, y: 0, width: viewW, height: h)),
+          let f3 = full.cropping(to: CGRect(x: 200, y: 0, width: viewW, height: h)) else {
+        throw NSError(domain: "test", code: 2)
+    }
+
+    let stitcher = ImageStitcher(maxOutputHeight: 10_000, direction: .horizontal)
+    try check(stitcher.append(frame: f1) == .initialized(width: h, height: viewW), "Horiz init mismatch")
+    let r2 = stitcher.append(frame: f2)
+    let r3 = stitcher.append(frame: f3)
+    guard case .appended = r2, case .appended = r3 else {
+        throw NSError(domain: "test", code: 3, userInfo: [NSLocalizedDescriptionKey: "Expected appended, got \(r2) / \(r3)"])
+    }
+    guard let stitched = stitcher.renderStitchedImage() else {
+        throw NSError(domain: "test", code: 4)
+    }
+    try check(stitched.height == h && abs(stitched.width - 480) <= 6, "Expected ~480x240 stitched horizontal image, got \(stitched.width)x\(stitched.height)")
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

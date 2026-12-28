@@ -363,6 +363,49 @@ struct SettingsView: View {
                 Toggle(t("settings.screenshot.show_magnifier"), isOn: $settings.screenshotShowMagnifier)
                 Toggle(t("settings.screenshot.play_sound"), isOn: $settings.screenshotPlaySound)
                 Toggle(t("settings.screenshot.auto_copy_on_save"), isOn: $settings.screenshotAutoCopyToClipboard)
+                Toggle(t("settings.screenshot.quick_access"), isOn: $settings.screenshotQuickAccessEnabled)
+                if settings.screenshotQuickAccessEnabled {
+                    Picker(t("settings.screenshot.quick_access_dismiss"), selection: $settings.screenshotQuickAccessAutoDismissSeconds) {
+                        Text(t("settings.screenshot.quick_access_never")).tag(0)
+                        Text("5s").tag(5)
+                        Text("8s").tag(8)
+                        Text("15s").tag(15)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                Toggle(t("settings.screenshot.clean_window_shadow"), isOn: $settings.screenshotCleanWindowIncludeShadow)
+                Toggle(t("settings.screenshot.tool_lock"), isOn: $settings.annotationToolLocked)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("settings.screenshot.filename_template"))
+                        .font(.system(size: 12))
+                    TextField(FilenameTemplateEngine.defaultTemplate, text: $settings.screenshotFilenameTemplate)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    Text(L10n.format(
+                        "settings.screenshot.filename_preview",
+                        language: lang,
+                        FilenameTemplateEngine.render(
+                            template: settings.screenshotFilenameTemplate,
+                            appName: "Xcode",
+                            windowTitle: "Editor",
+                            width: 1920,
+                            height: 1080,
+                            sequence: 1,
+                            fileExtension: settings.screenshotExportFormat.fileExtension
+                        )
+                    ))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    Text(t("settings.screenshot.filename_tokens"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+
+                Text(t("settings.screenshot.url_scheme_hint"))
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
 
                 Picker(t("settings.screenshot.delay"), selection: $settings.screenshotDelaySeconds) {
                     Text(t("settings.screenshot.delay_off")).tag(0)

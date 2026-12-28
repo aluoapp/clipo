@@ -26,7 +26,77 @@ public struct ScreenSnapshot {
 public final class ScreenCaptureService {
     public static let shared = ScreenCaptureService()
 
-    private init() {}
+    // Lightweight SCShareableContent cache (short TTL + display change invalidation)
+    // to eliminate cold ScreenCaptureKit lookup stutter.
+    private var cachedContentAny: Any?
+    private var cachedContentTimestamp: CFAbsoluteTime = 0
+    private let contentCacheTTL: CFAbsoluteTime = 3.0
+    private var screenObserver: NSObjectProtocol?
+
+    private init() {
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.invalidateContentCache()
+            }
+        }
+    }
+
+    public func invalidateContentCache() {
+        cachedContentAny = nil
+        cachedContentTimestamp = 0
+    }
+
+    @available(macOS 14.0, *)
+    public func shareableContent(forceRefresh: Bool = false) async throws -> SCShareableContent {
+        let now = CFAbsoluteTimeGetCurrent()
+        if !forceRefresh,
+           let cached = cachedContentAny as? SCShareableContent,
+           (now - cachedContentTimestamp) < contentCacheTTL {
+            return cached
+        }
+        let fresh = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        cachedContentAny = fresh
+        cachedContentTimestamp = now
+        return fresh
+    }
+
+    /// Captures a single window cleanly with its native alpha channel (no overlapping background clutter)
+    /// and optional native macOS drop shadow using `SCContentFilter(desktopIndependentWindow:)`.
+    public func captureWindowClean(windowID: CGWindowID, includeShadow: Bool = true) async -> CGImage? {
+        if #available(macOS 14.0, *) {
+            do {
+                let content = try await shareableContent(forceRefresh: true)
+                if let scWin = content.windows.first(where: { $0.windowID == windowID }) {
+                    let filter = SCContentFilter(desktopIndependentWindow: scWin)
+                    let targetScreen = NSScreen.screens.first(where: {
+                        $0.frame.contains(CGPoint(x: scWin.frame.midX, y: Self.primaryScreenHeight - scWin.frame.midY))
+                    }) ?? NSScreen.main ?? NSScreen.screens.first
+                    let scale = max(1.0, targetScreen?.backingScaleFactor ?? 2.0)
+
+                    let config = SCStreamConfiguration()
+                    config.width = max(1, Int((scWin.frame.width * scale).rounded()))
+                    config.height = max(1, Int((scWin.frame.height * scale).rounded()))
+                    config.showsCursor = false
+                    config.capturesAudio = false
+                    config.ignoreShadowsSingleWindow = !includeShadow
+                    config.pixelFormat = kCVPixelFormatType_32BGRA
+                    return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                }
+            } catch {
+                NSLog("[Clipo] Clean window capture via SCK failed, falling back to CGWindowList: \(error.localizedDescription)")
+            }
+        }
+
+        let options: CGWindowImageOption = includeShadow
+            ? [.bestResolution, .boundsIgnoreFraming]
+            : [.bestResolution, .boundsIgnoreFraming, .nominalResolution]
+        let opts: CGWindowImageOption = includeShadow ? [.bestResolution] : [.bestResolution, .shouldBeOpaque]
+        return CGWindowListCreateImage(.null, .optionIncludingWindow, windowID, includeShadow ? options : opts)
+    }
 
     // MARK: - Permissions
 
@@ -135,7 +205,7 @@ public final class ScreenCaptureService {
 
         if #available(macOS 14.0, *) {
             do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let content = try await shareableContent(forceRefresh: false)
                 let ownPID = ProcessInfo.processInfo.processIdentifier
                 let excludedWindows = content.windows.filter { win in
                     if let owner = win.owningApplication, owner.processID == ownPID {
@@ -205,7 +275,7 @@ public final class ScreenCaptureService {
         if #available(macOS 14.0, *), let screen = targetScreen {
             do {
                 let did = Self.displayID(for: screen)
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                let content = try await shareableContent(forceRefresh: false)
                 if let scDisplay = content.displays.first(where: { $0.displayID == did }) {
                     let ownPID = ProcessInfo.processInfo.processIdentifier
                     let ownApps = content.applications.filter { $0.processID == ownPID }
@@ -308,7 +378,7 @@ public final class ScreenCaptureService {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? NSScreen.main ?? NSScreen.screens.first else {
             return nil
         }
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) else {
+        guard let content = try? await shareableContent(forceRefresh: false) else {
             return nil
         }
         return ScrollingCaptureSession(appKitRect: appKitRect, screen: screen, content: content, extraExcludedIDs: excludingWindowIDs)

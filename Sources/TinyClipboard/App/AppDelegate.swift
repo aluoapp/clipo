@@ -11,8 +11,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var statusItem: NSStatusItem?
     private var openMenuItem: NSMenuItem?
     private var areaScreenshotMenuItem: NSMenuItem?
+    private var cleanWindowScreenshotMenuItem: NSMenuItem?
     private var delayedScreenshotMenuItem: NSMenuItem?
     private var scrollScreenshotMenuItem: NSMenuItem?
+    private var horizontalScrollScreenshotMenuItem: NSMenuItem?
+    private var toggleDesktopIconsMenuItem: NSMenuItem?
     private var annotationHistoryMenuItem: NSMenuItem?
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
     private var toggleOrbFloatsMenuItem: NSMenuItem?
@@ -89,11 +92,38 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
 
     public func applicationWillTerminate(_ notification: Notification) {
         DistributedNotificationCenter.default().removeObserver(self)
+        DesktopIconHider.shared.showIcons()
         lanSyncServer?.stop()
         floatingCardManager?.closeAll()
         screenshotCoordinator?.cancelActiveCaptures()
         monitor?.stop()
         hotkeyManager?.unregisterAll()
+    }
+
+    public func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let command = ClipoURLCommand.parse(url: url) else { continue }
+            DiagnosticLog.shared.record("URL", "Handled \(url.absoluteString)")
+            switch command {
+            case .captureArea(let delay):
+                screenshotCoordinator?.startAreaScreenshot(delaySeconds: delay)
+            case .captureWindow:
+                screenshotCoordinator?.startCleanWindowScreenshot()
+            case .captureScroll(let horizontal):
+                screenshotCoordinator?.startScrollScreenshot(direction: horizontal ? .horizontal : .vertical)
+            case .captureOCR:
+                screenshotCoordinator?.startInstantScreenOCR()
+            case .openHistory:
+                panelController?.show()
+            case .openSettings:
+                openSettings()
+            case .toggleDesktopIcons:
+                _ = DesktopIconHider.shared.toggle()
+                refreshLocalizedMenuTitles()
+            case .toggleFloatingCards:
+                floatingCardManager?.toggleAllVisibility()
+            }
+        }
     }
 
     // MARK: - Initialization
@@ -280,6 +310,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.addItem(shotItem)
         self.areaScreenshotMenuItem = shotItem
 
+        let cleanWinItem = NSMenuItem(title: "", action: #selector(startCleanWindowScreenshotAction), keyEquivalent: "")
+        cleanWinItem.target = self
+        menu.addItem(cleanWinItem)
+        self.cleanWindowScreenshotMenuItem = cleanWinItem
+
         let delayedShotItem = NSMenuItem(title: "", action: #selector(startDelayedScreenshotAction), keyEquivalent: "")
         delayedShotItem.target = self
         menu.addItem(delayedShotItem)
@@ -289,6 +324,16 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         scrollShotItem.target = self
         menu.addItem(scrollShotItem)
         self.scrollScreenshotMenuItem = scrollShotItem
+
+        let hScrollShotItem = NSMenuItem(title: "", action: #selector(startHorizontalScrollScreenshotAction), keyEquivalent: "")
+        hScrollShotItem.target = self
+        menu.addItem(hScrollShotItem)
+        self.horizontalScrollScreenshotMenuItem = hScrollShotItem
+
+        let desktopIconsItem = NSMenuItem(title: "", action: #selector(toggleDesktopIconsAction), keyEquivalent: "")
+        desktopIconsItem.target = self
+        menu.addItem(desktopIconsItem)
+        self.toggleDesktopIconsMenuItem = desktopIconsItem
 
         let annHistItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         annHistItem.submenu = NSMenu()
@@ -409,8 +454,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
         areaScreenshotMenuItem?.title = L10n.format("menu.screenshot_with_key", language: lang, settings.screenshotHotkey.displayString)
+        cleanWindowScreenshotMenuItem?.title = L10n.string("menu.clean_window_screenshot", language: lang)
         delayedScreenshotMenuItem?.title = L10n.format("menu.area_screenshot_delayed", language: lang, 3)
         scrollScreenshotMenuItem?.title = L10n.format("menu.scroll_screenshot_with_key", language: lang, settings.scrollScreenshotHotkey.displayString)
+        horizontalScrollScreenshotMenuItem?.title = L10n.string("menu.horizontal_scroll_screenshot", language: lang)
+        toggleDesktopIconsMenuItem?.title = L10n.string(DesktopIconHider.shared.isHidden ? "menu.show_desktop_icons" : "menu.hide_desktop_icons", language: lang)
         rebuildAnnotationHistorySubmenu(lang: lang)
         rebuildPasteQueueSubmenu(lang: lang)
         let floatCount = floatingCardManager?.openCount ?? 0
@@ -580,12 +628,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         screenshotCoordinator.startAreaScreenshot()
     }
 
+    @objc private func startCleanWindowScreenshotAction() {
+        screenshotCoordinator.startCleanWindowScreenshot()
+    }
+
     @objc private func startDelayedScreenshotAction() {
         screenshotCoordinator.startAreaScreenshot(delaySeconds: 3)
     }
 
     @objc private func startScrollScreenshotAction() {
-        screenshotCoordinator.startScrollScreenshot()
+        screenshotCoordinator.startScrollScreenshot(direction: .vertical)
+    }
+
+    @objc private func startHorizontalScrollScreenshotAction() {
+        screenshotCoordinator.startScrollScreenshot(direction: .horizontal)
+    }
+
+    @objc private func toggleDesktopIconsAction() {
+        _ = DesktopIconHider.shared.toggle()
+        refreshLocalizedMenuTitles()
     }
 
     @objc private func toggleFloatsVisibilityAction() {
