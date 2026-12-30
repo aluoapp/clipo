@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 public final class PanelController: NSObject, NSWindowDelegate {
-    public static let panelSize = NSSize(width: 780, height: 620)
+    public static let panelSize = NSSize(width: 860, height: 680)
 
     private var panel: FloatingPanel
     private let hostingView: NSHostingView<AnyView>

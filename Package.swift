@@ -35,6 +35,9 @@ let package = Package(
                 .linkedFramework("Vision"),
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("CoreVideo"),
+                .linkedFramework("AVFoundation"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("AudioToolbox"),
                 .unsafeFlags(["-Xlinker", "-weak_framework", "-Xlinker", "_Translation_SwiftUI"])
             ]
         ),

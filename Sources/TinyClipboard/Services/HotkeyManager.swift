@@ -7,6 +7,7 @@ public enum HotkeyActionID: String, CaseIterable, Sendable {
     case togglePanel
     case areaScreenshot
     case scrollScreenshot
+    case screenRecord
     case toggleFloatingCards
     case toggleHotkeysPause
 }

@@ -54,8 +54,8 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
         let canvasSize = computeLogicalCanvasSize(for: image, visibleFrame: visibleFrame, scale: scale)
 
         let toolbarReserveH: CGFloat = 140
-        let winW = max(760, min(visibleFrame.width - 60, canvasSize.width + 120))
-        let winH = max(420, min(visibleFrame.height - 50, canvasSize.height + toolbarReserveH + 80))
+        let winW = max(960, min(visibleFrame.width - 60, canvasSize.width + 140))
+        let winH = max(620, min(visibleFrame.height - 50, canvasSize.height + toolbarReserveH + 90))
 
         let state = AnnotationSessionState(initialTool: .arrow)
         state.toolLocked = settings.annotationToolLocked
@@ -200,7 +200,7 @@ public final class AnnotationEditorWindowController: NSObject, NSWindowDelegate 
         )
         win.title = title ?? L10n.string("shot.editor.title", language: lang)
         win.contentView = container
-        win.minSize = NSSize(width: 720, height: 380)
+        win.minSize = NSSize(width: 840, height: 500)
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.center()

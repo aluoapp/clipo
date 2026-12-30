@@ -174,6 +174,14 @@ public final class AppSettings: ObservableObject {
         static let annotationPresets = "tc.screenshot.annotationPresets"
         static let annotationToolLocked = "tc.screenshot.annotationToolLocked"
         static let screenshotCleanWindowIncludeShadow = "tc.screenshot.cleanWindowIncludeShadow"
+        static let recordingHotkeyKeyCode = "tc.recording.hotkeyKeyCode"
+        static let recordingHotkeyModifiers = "tc.recording.hotkeyModifiers"
+        static let recordingFPS = "tc.recording.fps"
+        static let recordingCaptureSystemAudio = "tc.recording.captureSystemAudio"
+        static let recordingCaptureMicrophone = "tc.recording.captureMicrophone"
+        static let recordingCountdownSeconds = "tc.recording.countdownSeconds"
+        static let recordingHideDesktopIcons = "tc.recording.hideDesktopIcons"
+        static let recordingStudioSettings = "tc.recording.studioSettings"
     }
 
     public enum ScreenshotExportFormat: String, CaseIterable, Codable, Identifiable, Sendable {
@@ -331,6 +339,41 @@ public final class AppSettings: ObservableObject {
 
     @Published public var screenshotCleanWindowIncludeShadow: Bool {
         didSet { defaults.set(screenshotCleanWindowIncludeShadow, forKey: Keys.screenshotCleanWindowIncludeShadow) }
+    }
+
+    @Published public var recordingHotkey: HotkeyConfig {
+        didSet {
+            defaults.set(Int(recordingHotkey.keyCode), forKey: Keys.recordingHotkeyKeyCode)
+            defaults.set(Int(recordingHotkey.carbonModifiers), forKey: Keys.recordingHotkeyModifiers)
+        }
+    }
+
+    @Published public var recordingFPS: Int {
+        didSet { defaults.set(max(15, min(60, recordingFPS)), forKey: Keys.recordingFPS) }
+    }
+
+    @Published public var recordingCaptureSystemAudio: Bool {
+        didSet { defaults.set(recordingCaptureSystemAudio, forKey: Keys.recordingCaptureSystemAudio) }
+    }
+
+    @Published public var recordingCaptureMicrophone: Bool {
+        didSet { defaults.set(recordingCaptureMicrophone, forKey: Keys.recordingCaptureMicrophone) }
+    }
+
+    @Published public var recordingCountdownSeconds: Int {
+        didSet { defaults.set(max(0, min(10, recordingCountdownSeconds)), forKey: Keys.recordingCountdownSeconds) }
+    }
+
+    @Published public var recordingHideDesktopIcons: Bool {
+        didSet { defaults.set(recordingHideDesktopIcons, forKey: Keys.recordingHideDesktopIcons) }
+    }
+
+    @Published public var recordingStudioSettings: RecordingStudioSettings {
+        didSet {
+            if let data = try? JSONEncoder().encode(recordingStudioSettings) {
+                defaults.set(data, forKey: Keys.recordingStudioSettings)
+            }
+        }
     }
 
     @Published public var launchAtLogin: Bool {
@@ -622,6 +665,33 @@ public final class AppSettings: ObservableObject {
             self.screenshotCleanWindowIncludeShadow = defaults.bool(forKey: Keys.screenshotCleanWindowIncludeShadow)
         } else {
             self.screenshotCleanWindowIncludeShadow = true
+        }
+        if defaults.object(forKey: Keys.recordingHotkeyKeyCode) != nil,
+           defaults.object(forKey: Keys.recordingHotkeyModifiers) != nil {
+            self.recordingHotkey = HotkeyConfig(
+                keyCode: UInt32(defaults.integer(forKey: Keys.recordingHotkeyKeyCode)),
+                carbonModifiers: UInt32(defaults.integer(forKey: Keys.recordingHotkeyModifiers))
+            )
+        } else {
+            self.recordingHotkey = .defaultScreenRecord
+        }
+        let savedFPS = defaults.integer(forKey: Keys.recordingFPS)
+        self.recordingFPS = (savedFPS == 30 || savedFPS == 60) ? savedFPS : 60
+        if defaults.object(forKey: Keys.recordingCaptureSystemAudio) != nil {
+            self.recordingCaptureSystemAudio = defaults.bool(forKey: Keys.recordingCaptureSystemAudio)
+        } else {
+            self.recordingCaptureSystemAudio = true
+        }
+        self.recordingCaptureMicrophone = defaults.bool(forKey: Keys.recordingCaptureMicrophone)
+        self.recordingCountdownSeconds = defaults.object(forKey: Keys.recordingCountdownSeconds) != nil
+            ? max(0, min(10, defaults.integer(forKey: Keys.recordingCountdownSeconds)))
+            : 3
+        self.recordingHideDesktopIcons = defaults.bool(forKey: Keys.recordingHideDesktopIcons)
+        if let studioData = defaults.data(forKey: Keys.recordingStudioSettings),
+           let decodedStudio = try? JSONDecoder().decode(RecordingStudioSettings.self, from: studioData) {
+            self.recordingStudioSettings = decodedStudio
+        } else {
+            self.recordingStudioSettings = .default
         }
         self.launchAtLogin = defaults.bool(forKey: Keys.launchAtLogin)
 

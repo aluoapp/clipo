@@ -275,6 +275,8 @@ public struct AnnotationToolbarView: View {
     let showEditorTransformButtons: Bool
     let onToolSelected: ((AnnotationTool) -> Void)?
     let onStartScrollCapture: (() -> Void)?
+    let onStartRecordMP4: (() -> Void)?
+    let onStartRecordGIF: (() -> Void)?
     let onOCR: (() -> Void)?
     let onQR: (() -> Void)?
     let onRotate: (() -> Void)?
@@ -297,6 +299,8 @@ public struct AnnotationToolbarView: View {
         showEditorTransformButtons: Bool = false,
         onToolSelected: ((AnnotationTool) -> Void)? = nil,
         onStartScrollCapture: (() -> Void)? = nil,
+        onStartRecordMP4: (() -> Void)? = nil,
+        onStartRecordGIF: (() -> Void)? = nil,
         onOCR: (() -> Void)? = nil,
         onQR: (() -> Void)? = nil,
         onRotate: (() -> Void)? = nil,
@@ -318,6 +322,8 @@ public struct AnnotationToolbarView: View {
         self.showEditorTransformButtons = showEditorTransformButtons
         self.onToolSelected = onToolSelected
         self.onStartScrollCapture = onStartScrollCapture
+        self.onStartRecordMP4 = onStartRecordMP4
+        self.onStartRecordGIF = onStartRecordGIF
         self.onOCR = onOCR
         self.onQR = onQR
         self.onRotate = onRotate
@@ -523,6 +529,22 @@ public struct AnnotationToolbarView: View {
                         symbol: "arrow.up.and.down.text.horizontal",
                         help: t("shot.action.scroll_capture"),
                         action: onStartScrollCapture
+                    )
+                }
+
+                if let onStartRecordMP4 {
+                    actionIconButton(
+                        symbol: "record.circle",
+                        help: t("rec.toolbar.record_mp4"),
+                        action: onStartRecordMP4
+                    )
+                }
+
+                if let onStartRecordGIF {
+                    actionIconButton(
+                        symbol: "photo.on.rectangle.angled",
+                        help: t("rec.toolbar.record_gif"),
+                        action: onStartRecordGIF
                     )
                 }
 

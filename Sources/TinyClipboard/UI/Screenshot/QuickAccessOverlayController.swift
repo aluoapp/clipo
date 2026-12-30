@@ -308,6 +308,114 @@ public final class QuickAccessOverlayController {
         scheduleAutoDismissIfNeeded(id: id)
     }
 
+    /// Presents a finished MP4 / GIF export in the Quick Access card stack for instant drag-out sharing.
+    public func presentExportedMedia(
+        preview: NSImage,
+        fileURL: URL,
+        badge: String,
+        onOpenStudio: @escaping () -> Void
+    ) {
+        guard settings.screenshotQuickAccessEnabled else { return }
+
+        while entries.count >= maxVisible {
+            if let oldest = entries.first {
+                dismiss(id: oldest.id)
+            }
+        }
+
+        let id = UUID()
+        guard let tiff = preview.tiffRepresentation,
+              let bitmap = NSBitmapImageRep(data: tiff),
+              let cg = bitmap.cgImage else { return }
+
+        let vm = QuickAccessCardViewModel(id: id, image: cg, pngData: Data(), language: settings.resolvedLanguage)
+        let dismissCard: () -> Void = { [weak self] in
+            self?.dismiss(id: id)
+        }
+        let cardView = VStack(spacing: 6) {
+            ZStack(alignment: .topTrailing) {
+                Image(nsImage: preview)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 236, height: 132)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        QuickAccessDragSourceView(image: preview, fileURL: fileURL, onTap: onOpenStudio)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+                    )
+
+                Button(action: dismissCard) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.black.opacity(0.65)))
+                }
+                .buttonStyle(.plain)
+                .padding(6)
+            }
+
+            HStack(spacing: 4) {
+                Text(badge)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.red.opacity(0.82)))
+                Text(fileURL.lastPathComponent)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Button(action: onOpenStudio) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 24, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.string("rec.studio.title", language: settings.resolvedLanguage))
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                } label: {
+                    Image(systemName: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 24, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help(L10n.string("rec.studio.reveal", language: settings.resolvedLanguage))
+            }
+            .padding(.horizontal, 2)
+        }
+        .padding(8)
+        .frame(width: 252)
+        .background(VisualEffectBackground(material: .hudWindow, blendingMode: .behindWindow))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 14, x: 0, y: 6)
+
+        let dummyItem = ClipboardItem(contentHash: fileURL.path, type: .file, textContent: fileURL.lastPathComponent, fileURLs: [fileURL.path], sourceApp: "Clipo")
+        let panel = QuickAccessPanel(contentRect: NSRect(origin: .zero, size: NSSize(width: 252, height: 178)))
+        panel.contentView = NSHostingView(rootView: cardView)
+        entries.append(Entry(id: id, panel: panel, viewModel: vm, image: cg, item: dummyItem, dismissWork: nil))
+        relayout(animated: false)
+        panel.alphaValue = 0
+        panel.orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            panel.animator().alphaValue = 1.0
+        }
+        scheduleAutoDismissIfNeeded(id: id)
+    }
+
     public func dismiss(id: UUID) {
         guard let idx = entries.firstIndex(where: { $0.id == id }) else { return }
         let removed = entries.remove(at: idx)

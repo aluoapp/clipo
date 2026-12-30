@@ -19,6 +19,7 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
         onHotkeyRecordingChanged: @escaping (Bool) -> Void,
         onScreenshotHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
         onScrollScreenshotHotkeyChanged: @escaping (HotkeyConfig) -> Bool,
+        onRecordHotkeyChanged: ((HotkeyConfig) -> Bool)? = nil,
         onLaunchAtLoginChanged: @escaping (Bool) -> Void,
         onUniformAllFloats: @escaping () -> Void,
         onArrangeAllFloats: @escaping () -> Void
@@ -42,18 +43,23 @@ public final class SettingsWindowController: NSObject, NSWindowDelegate {
             onHotkeyRecordingChanged: onHotkeyRecordingChanged,
             onScreenshotHotkeyChanged: onScreenshotHotkeyChanged,
             onScrollScreenshotHotkeyChanged: onScrollScreenshotHotkeyChanged,
+            onRecordHotkeyChanged: onRecordHotkeyChanged,
             onLaunchAtLoginChanged: onLaunchAtLoginChanged,
             onUniformAllFloats: onUniformAllFloats,
             onArrangeAllFloats: onArrangeAllFloats
         )
         let hostingController = NSHostingController(rootView: rootView)
 
+        let screenVF = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let winW = min(740, max(700, screenVF.width - 80))
+        let winH = min(680, max(600, screenVF.height - 90))
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 540),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: winW, height: winH),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
+        win.minSize = NSSize(width: 700, height: 600)
         win.title = L10n.string("settings.window_title", language: settings.resolvedLanguage)
         win.contentViewController = hostingController
         win.isReleasedWhenClosed = false

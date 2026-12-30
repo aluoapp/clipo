@@ -183,7 +183,7 @@ enum DemoScreenshotRenderer {
 
             renderFramedWindow(
                 view: settingsView,
-                size: NSSize(width: 580, height: 520),
+                size: NSSize(width: 740, height: 680),
                 appearanceName: .darkAqua,
                 backdropTop: NSColor(calibratedRed: 0.14, green: 0.15, blue: 0.20, alpha: 1.0),
                 backdropBottom: NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 1.0),

@@ -1289,5 +1289,107 @@ runTest("ImageStitcher horizontal stitching direction") {
     try check(stitched.height == h && abs(stitched.width - 480) <= 6, "Expected ~480x240 stitched horizontal image, got \(stitched.width)x\(stitched.height)")
 }
 
+// MARK: - Screen Recording & Studio Motion Engine Tests
+
+runTest("RecordingMotionEngine: 自动缩放聚类、合并与边界钳制") {
+    let events: [RecordedCursorEvent] = [
+        RecordedCursorEvent(t: 1.0, x: 0.12, y: 0.15, kind: .leftDown),
+        RecordedCursorEvent(t: 2.0, x: 0.16, y: 0.18, kind: .leftDown),
+        RecordedCursorEvent(t: 7.0, x: 0.90, y: 0.88, kind: .leftDown)
+    ]
+    let segs = RecordingMotionEngine.generateAutoZoomSegments(from: events, duration: 10.0, zoomScale: 1.8)
+    try check(segs.count == 2, "Expected 2 clustered zoom segments, got \(segs.count)")
+    try check(segs[0].startTime <= 0.7 && segs[0].endTime >= 3.0, "First zoom segment should wrap both early clicks")
+    try check(abs(segs[0].scale - 1.8) < 0.01, "Zoom scale should match target")
+
+    // Mid-zoom camera viewport near top-left edge must remain strictly inside [0, 1] x [0, 1]
+    let cam = RecordingMotionEngine.evaluateCamera(at: 1.5, segments: segs)
+    try check(cam.scale > 1.5, "Camera should be zoomed in at t=1.5, got \(cam.scale)")
+    try check(cam.cropRect.minX >= 0 && cam.cropRect.minY >= 0, "Crop origin must not go negative")
+    try check(cam.cropRect.maxX <= 1.0001 && cam.cropRect.maxY <= 1.0001, "Crop max must stay within [0,1]")
+
+    // Outside zoom segments camera returns to identity
+    let idleCam = RecordingMotionEngine.evaluateCamera(at: 5.0, segments: segs)
+    try check(idleCam == .identity, "Camera should be identity between segments")
+}
+
+runTest("RecordingMotionEngine: 弹簧平滑光标、空闲渐隐、点击波纹与键帽 HUD") {
+    let events: [RecordedCursorEvent] = [
+        RecordedCursorEvent(t: 0.0, x: 0.1, y: 0.1, kind: .move),
+        RecordedCursorEvent(t: 0.5, x: 0.8, y: 0.2, kind: .move),
+        RecordedCursorEvent(t: 0.55, x: 0.8, y: 0.2, kind: .leftDown),
+        RecordedCursorEvent(t: 0.6, x: 0.8, y: 0.2, kind: .keyDown, keyLabel: "⌘ C")
+    ]
+    let track = RecordingMotionEngine.buildSmoothedCursorTrack(events: events, duration: 4.0, smoothness: 0.8)
+    try check(!track.isEmpty, "Smoothed track should not be empty")
+
+    // At t=0.5, smoothed cursor should lag smoothly behind sudden target jump (no hard teleport!)
+    if let mid = RecordingMotionEngine.sampleCursor(at: 0.5, smoothedTrack: track, events: events, autoHideIdle: true) {
+        try check(mid.x > 0.15 && mid.x < 0.85, "Spring cursor should glide smoothly toward target, got \(mid.x)")
+        try check(mid.alpha > 0.9, "Active cursor should be visible")
+    } else {
+        throw NSError(domain: "test", code: 10, userInfo: [NSLocalizedDescriptionKey: "Expected cursor sample"])
+    }
+
+    // Idle cursor after 2.6s fades completely out
+    let faded = RecordingMotionEngine.idleCursorAlpha(at: 3.5, events: events, autoHide: true, idleDelay: 1.6, fadeDuration: 0.35)
+    try check(faded == 0.0, "Idle cursor should fade out to 0.0, got \(faded)")
+
+    // Click ripple & keystroke HUD
+    let ripple = RecordingMotionEngine.activeClickRipple(at: 0.72, events: events)
+    try check(ripple != nil && (ripple!.progress > 0.2 && ripple!.progress < 0.6), "Expected active click ripple")
+    let hud = RecordingMotionEngine.activeKeystrokeHUD(at: 0.8, events: events)
+    try check(hud?.label == "⌘ C" && (hud?.alpha ?? 0) > 0.9, "Expected visible ⌘ C keystroke HUD")
+}
+
+runTest("RecordingMotionEngine: 无损裁剪、中间删段与偶数像素画布计算") {
+    let removed = [
+        RecordingTimeRange(startTime: 3.0, endTime: 5.0),
+        RecordingTimeRange(startTime: 4.5, endTime: 6.0)
+    ]
+    let kept = RecordingMotionEngine.keptSegments(duration: 10.0, trimStart: 1.0, trimEnd: 9.0, removedRanges: removed)
+    try check(kept.count == 2, "Expected 2 kept segments, got \(kept.count)")
+    try check(abs(kept[0].startTime - 1.0) < 0.01 && abs(kept[0].endTime - 3.0) < 0.01, "First kept range mismatch")
+    try check(abs(kept[1].startTime - 6.0) < 0.01 && abs(kept[1].endTime - 9.0) < 0.01, "Second kept range mismatch")
+    let total = RecordingMotionEngine.totalOutputDuration(kept: kept)
+    try check(abs(total - 5.0) < 0.01, "Expected 5.0s kept total, got \(total)")
+    let mapped = RecordingMotionEngine.mapOutputTimeToSourceTime(2.5, kept: kept)
+    try check(mapped != nil && abs(mapped! - 6.5) < 0.01, "Expected output 2.5s -> source 6.5s, got \(String(describing: mapped))")
+
+    var studio = RecordingStudioSettings.default
+    studio.aspectRatio = .ratio9x16
+    let layout = RecordingMotionEngine.computeCanvasLayout(sourceSize: CGSize(width: 1921, height: 1079), settings: studio)
+    try check(Int(layout.outputSize.width) % 2 == 0 && Int(layout.outputSize.height) % 2 == 0, "Output dimensions must be even for H.264")
+    try check(layout.outputSize.height > layout.outputSize.width, "9:16 canvas must be portrait")
+}
+
+runTest("RecordingProject 序列化与 clipo://record URL 路由解析") {
+    let tempDir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let proj = RecordingProject(
+        duration: 12.5,
+        videoWidth: 1920,
+        videoHeight: 1080,
+        fps: 60,
+        hasSystemAudio: true,
+        hasMicAudio: false,
+        cursorWasHiddenDuringCapture: true,
+        preferredFormat: .mp4,
+        events: [RecordedCursorEvent(t: 1.0, x: 0.4, y: 0.6, kind: .leftDown)],
+        zoomSegments: [ZoomSegment(startTime: 0.7, endTime: 2.5, centerX: 0.4, centerY: 0.6, scale: 1.8)],
+        sourceApp: "Safari",
+        windowTitle: "Clipo",
+        recordedAt: Date(timeIntervalSince1970: 1_700_000_000)
+    )
+    try proj.save(to: tempDir)
+    let loaded = try RecordingProject.load(from: tempDir)
+    try check(loaded == proj, "Loaded project should equal saved project")
+
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://record")!) == .recordScreen(format: .mp4, delaySeconds: nil), "Expected default mp4 record command")
+    try check(ClipoURLCommand.parse(url: URL(string: "clipo://record?format=gif&delay=3")!) == .recordScreen(format: .gif, delaySeconds: 3), "Expected gif+delay record command")
+    try check(HotkeyConfig.defaultScreenRecord.displayString == "⌥ R", "Expected default screen record hotkey ⌥ R")
+}
+
 print("Result: \(passed) passed, \(failed) failed.")
 exit(failed == 0 ? 0 : 1)

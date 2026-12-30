@@ -15,6 +15,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var delayedScreenshotMenuItem: NSMenuItem?
     private var scrollScreenshotMenuItem: NSMenuItem?
     private var horizontalScrollScreenshotMenuItem: NSMenuItem?
+    private var recordScreenMenuItem: NSMenuItem?
+    private var recordAreaMenuItem: NSMenuItem?
+    private var recordGIFMenuItem: NSMenuItem?
     private var toggleDesktopIconsMenuItem: NSMenuItem?
     private var annotationHistoryMenuItem: NSMenuItem?
     private var uniformArrangeFloatsMenuItem: NSMenuItem?
@@ -48,6 +51,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
     private var panelController: PanelController!
     private var floatingCardManager: FloatingCardManager!
     private var screenshotCoordinator: ScreenshotCoordinator!
+    private var recordingCoordinator: RecordingCoordinator!
     private var lanSyncServer: LanSyncServer!
     private var remoteIngestCoordinator: RemoteIngestCoordinator!
     private let settingsWindowController = SettingsWindowController()
@@ -96,6 +100,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         lanSyncServer?.stop()
         floatingCardManager?.closeAll()
         screenshotCoordinator?.cancelActiveCaptures()
+        recordingCoordinator?.cancelRecording()
         monitor?.stop()
         hotkeyManager?.unregisterAll()
     }
@@ -111,6 +116,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 screenshotCoordinator?.startCleanWindowScreenshot()
             case .captureScroll(let horizontal):
                 screenshotCoordinator?.startScrollScreenshot(direction: horizontal ? .horizontal : .vertical)
+            case .recordScreen(let format, let delay):
+                recordingCoordinator?.toggleFullScreenRecording(format: format, delaySeconds: delay)
             case .captureOCR:
                 screenshotCoordinator?.startInstantScreenOCR()
             case .openHistory:
@@ -196,6 +203,27 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 floatingCardManager: floatingCardManager,
                 annotationHistoryStore: annotationHistoryStore
             )
+            self.recordingCoordinator = RecordingCoordinator(
+                settings: settings,
+                database: database,
+                store: store,
+                monitor: monitor,
+                quickAccessController: screenshotCoordinator.quickAccessController
+            )
+            self.screenshotCoordinator.onStartRecording = { [weak self] appKitRect, format in
+                self?.recordingCoordinator.startRecording(target: .area(appKitRect: appKitRect), format: format, delaySeconds: 0)
+            }
+            self.recordingCoordinator.onRecordingStateChanged = { [weak self] isRec, elapsed in
+                guard let self, let button = self.statusItem?.button else { return }
+                if isRec {
+                    let total = max(0, Int(elapsed))
+                    button.title = String(format: " %02d:%02d", total / 60, total % 60)
+                    button.image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")
+                } else {
+                    button.title = ""
+                    button.image = self.makeStatusBarImage(paused: self.settings.isMonitoringPaused)
+                }
+            }
             DiagnosticLog.shared.record("App", "Clipo initialized (channel=\(BuildChannel.isAppStore ? "appstore" : "direct"))")
 
             settings.launchAtLogin = launchAtLoginService.isEnabled
@@ -305,6 +333,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         menu.addItem(openItem)
         self.openMenuItem = openItem
 
+        menu.addItem(.separator())
+
         let shotItem = NSMenuItem(title: "", action: #selector(startAreaScreenshotAction), keyEquivalent: "")
         shotItem.target = self
         menu.addItem(shotItem)
@@ -339,6 +369,23 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         annHistItem.submenu = NSMenu()
         menu.addItem(annHistItem)
         self.annotationHistoryMenuItem = annHistItem
+
+        menu.addItem(.separator())
+
+        let recMP4Item = NSMenuItem(title: "", action: #selector(toggleRecordScreenAction), keyEquivalent: "")
+        recMP4Item.target = self
+        menu.addItem(recMP4Item)
+        self.recordScreenMenuItem = recMP4Item
+
+        let recAreaItem = NSMenuItem(title: "", action: #selector(startAreaRecordingAction), keyEquivalent: "")
+        recAreaItem.target = self
+        menu.addItem(recAreaItem)
+        self.recordAreaMenuItem = recAreaItem
+
+        let recGIFItem = NSMenuItem(title: "", action: #selector(toggleRecordGIFAction), keyEquivalent: "")
+        recGIFItem.target = self
+        menu.addItem(recGIFItem)
+        self.recordGIFMenuItem = recGIFItem
 
         menu.addItem(.separator())
 
@@ -397,6 +444,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         hkPauseItem.target = self
         menu.addItem(hkPauseItem)
         self.toggleHotkeysPauseMenuItem = hkPauseItem
+
+        menu.addItem(.separator())
 
         let lanSyncItem = NSMenuItem(title: "", action: #selector(toggleLanSyncAction), keyEquivalent: "")
         lanSyncItem.target = self
@@ -458,6 +507,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         delayedScreenshotMenuItem?.title = L10n.format("menu.area_screenshot_delayed", language: lang, 3)
         scrollScreenshotMenuItem?.title = L10n.format("menu.scroll_screenshot_with_key", language: lang, settings.scrollScreenshotHotkey.displayString)
         horizontalScrollScreenshotMenuItem?.title = L10n.string("menu.horizontal_scroll_screenshot", language: lang)
+        recordScreenMenuItem?.title = (recordingCoordinator?.isRecording == true)
+            ? L10n.string("menu.stop_recording", language: lang)
+            : L10n.format("menu.record_screen_with_key", language: lang, settings.recordingHotkey.displayString)
+        recordAreaMenuItem?.title = L10n.string("menu.record_area", language: lang)
+        recordAreaMenuItem?.isHidden = (recordingCoordinator?.isRecording == true)
+        recordGIFMenuItem?.title = L10n.string("menu.record_gif", language: lang)
+        recordGIFMenuItem?.isHidden = (recordingCoordinator?.isRecording == true)
         toggleDesktopIconsMenuItem?.title = L10n.string(DesktopIconHider.shared.isHidden ? "menu.show_desktop_icons" : "menu.hide_desktop_icons", language: lang)
         rebuildAnnotationHistorySubmenu(lang: lang)
         rebuildPasteQueueSubmenu(lang: lang)
@@ -518,6 +574,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         }
         _ = hotkeyManager.registerAction(.scrollScreenshot, config: settings.scrollScreenshotHotkey) { [weak self] in
             self?.screenshotCoordinator.startScrollScreenshot()
+        }
+        _ = hotkeyManager.registerAction(.screenRecord, config: settings.recordingHotkey) { [weak self] in
+            self?.recordingCoordinator.toggleFullScreenRecording(format: .mp4)
         }
         _ = hotkeyManager.registerAction(.toggleFloatingCards, config: settings.floatingCardHideHotkey) { [weak self] in
             self?.floatingCardManager.toggleAllVisibility()
@@ -818,6 +877,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         NSApp.terminate(nil)
     }
 
+    @objc private func toggleRecordScreenAction() {
+        recordingCoordinator?.toggleFullScreenRecording(format: .mp4)
+    }
+
+    @objc private func startAreaRecordingAction() {
+        screenshotCoordinator?.startAreaRecording()
+    }
+
+    @objc private func toggleRecordGIFAction() {
+        recordingCoordinator?.toggleFullScreenRecording(format: .gif)
+    }
+
     private func openSettings() {
         settingsWindowController.show(
             store: store,
@@ -844,6 +915,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
                 guard let self else { return false }
                 return self.hotkeyManager.registerAction(.scrollScreenshot, config: newConfig) { [weak self] in
                     self?.screenshotCoordinator.startScrollScreenshot()
+                }
+            },
+            onRecordHotkeyChanged: { [weak self] newConfig in
+                guard let self else { return false }
+                return self.hotkeyManager.registerAction(.screenRecord, config: newConfig) { [weak self] in
+                    self?.recordingCoordinator.toggleFullScreenRecording(format: .mp4)
                 }
             },
             onLaunchAtLoginChanged: { [weak self] enabled in

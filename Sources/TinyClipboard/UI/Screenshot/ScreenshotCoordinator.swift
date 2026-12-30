@@ -20,9 +20,10 @@ public final class ScreenshotCoordinator {
     private let overlayController: ScreenshotOverlayController
     private let scrollingController: ScrollingCaptureController
     private let editorController: AnnotationEditorWindowController
-    private let quickAccessController: QuickAccessOverlayController
+    public let quickAccessController: QuickAccessOverlayController
     private let delayController = ScreenshotDelayController()
     public let annotationHistoryStore: AnnotationHistoryStore?
+    public var onStartRecording: ((CGRect, RecordingOutputFormat) -> Void)?
 
     private var lastCapturedAppName: String?
     private var lastCapturedWindowTitle: String?
@@ -76,6 +77,9 @@ public final class ScreenshotCoordinator {
         }
         overlayController.onStartScrollCapture = { [weak self] appKitRect in
             self?.scrollingController.start(appKitRect: appKitRect, direction: .vertical)
+        }
+        overlayController.onStartRecording = { [weak self] appKitRect, format in
+            self?.onStartRecording?(appKitRect, format)
         }
         overlayController.onCopyColorHex = { [weak self] hex in
             self?.copyColorHex(hex)
@@ -288,6 +292,15 @@ public final class ScreenshotCoordinator {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             self?.overlayController.start(mode: .scroll)
+        }
+    }
+
+    /// Launches the overlay in dedicated Area Recording mode so user selects a region/window to record.
+    public func startAreaRecording() {
+        cancelActiveCaptures()
+        onHideMainPanel?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            self?.overlayController.start(mode: .record)
         }
     }
 

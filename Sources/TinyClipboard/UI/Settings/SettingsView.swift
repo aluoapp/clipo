@@ -12,6 +12,8 @@ final class SettingsViewModel: ObservableObject {
     @Published var screenshotHotkeyBanner: String?
     @Published var scrollHotkeyError: String?
     @Published var scrollHotkeyBanner: String?
+    @Published var recordHotkeyError: String?
+    @Published var recordHotkeyBanner: String?
     @Published var hasScreenRecordingPermission: Bool = ScreenCaptureService.shared.hasScreenRecordingPermission
     @Published var newBundleID = ""
     @Published var newTagName = ""
@@ -89,6 +91,7 @@ struct SettingsView: View {
     let onHotkeyRecordingChanged: (Bool) -> Void
     let onScreenshotHotkeyChanged: (HotkeyConfig) -> Bool
     let onScrollScreenshotHotkeyChanged: (HotkeyConfig) -> Bool
+    var onRecordHotkeyChanged: ((HotkeyConfig) -> Bool)? = nil
     let onLaunchAtLoginChanged: (Bool) -> Void
     let onUniformAllFloats: () -> Void
     let onArrangeAllFloats: () -> Void
@@ -107,6 +110,9 @@ struct SettingsView: View {
                 screenshotTab
                     .tabItem { Label(t("settings.tab.screenshot"), systemImage: "camera.viewfinder") }
 
+                recordingTab
+                    .tabItem { Label(t("settings.tab.recording"), systemImage: "record.circle") }
+
                 floatingTab
                     .tabItem { Label(t("settings.tab.floating"), systemImage: "pip.enter") }
 
@@ -121,7 +127,7 @@ struct SettingsView: View {
             }
             .padding(14)
         }
-        .frame(width: 580, height: 540)
+        .frame(minWidth: 700, idealWidth: 740, minHeight: 620, idealHeight: 680)
         .onAppear {
             store.refreshStatus()
             lanSyncServer.refreshLocalIP()
@@ -671,40 +677,152 @@ struct SettingsView: View {
     }
 
     private func applyActionHotkey(_ newConfig: HotkeyConfig, slot: HotkeyActionID) {
-        let isArea = (slot == .areaScreenshot)
         if newConfig.isReservedSystemShortcut {
             let msg = L10n.format("settings.hotkey.reserved", language: lang, newConfig.displayString)
-            if isArea {
+            switch slot {
+            case .areaScreenshot:
                 viewModel.screenshotHotkeyBanner = nil
                 viewModel.screenshotHotkeyError = msg
-            } else {
+            case .scrollScreenshot:
                 viewModel.scrollHotkeyBanner = nil
                 viewModel.scrollHotkeyError = msg
+            case .screenRecord:
+                viewModel.recordHotkeyBanner = nil
+                viewModel.recordHotkeyError = msg
+            default:
+                break
             }
             return
         }
 
-        let ok = isArea ? onScreenshotHotkeyChanged(newConfig) : onScrollScreenshotHotkeyChanged(newConfig)
+        let ok: Bool
+        switch slot {
+        case .areaScreenshot:
+            ok = onScreenshotHotkeyChanged(newConfig)
+        case .scrollScreenshot:
+            ok = onScrollScreenshotHotkeyChanged(newConfig)
+        case .screenRecord:
+            ok = onRecordHotkeyChanged?(newConfig) ?? true
+        default:
+            ok = false
+        }
         if ok {
             let msg = L10n.format("settings.hotkey.applied", language: lang, newConfig.displayString)
-            if isArea {
+            switch slot {
+            case .areaScreenshot:
                 settings.screenshotHotkey = newConfig
                 viewModel.screenshotHotkeyError = nil
                 viewModel.screenshotHotkeyBanner = msg
-            } else {
+            case .scrollScreenshot:
                 settings.scrollScreenshotHotkey = newConfig
                 viewModel.scrollHotkeyError = nil
                 viewModel.scrollHotkeyBanner = msg
+            case .screenRecord:
+                settings.recordingHotkey = newConfig
+                viewModel.recordHotkeyError = nil
+                viewModel.recordHotkeyBanner = msg
+            default:
+                break
             }
         } else {
             let msg = L10n.format("settings.hotkey.conflict", language: lang, newConfig.displayString)
-            if isArea {
+            switch slot {
+            case .areaScreenshot:
                 viewModel.screenshotHotkeyBanner = nil
                 viewModel.screenshotHotkeyError = msg
-            } else {
+            case .scrollScreenshot:
                 viewModel.scrollHotkeyBanner = nil
                 viewModel.scrollHotkeyError = msg
+            case .screenRecord:
+                viewModel.recordHotkeyBanner = nil
+                viewModel.recordHotkeyError = msg
+            default:
+                break
             }
+        }
+    }
+
+    // MARK: - Recording & Studio Mode
+
+    private var recordingTab: some View {
+        ScrollView {
+            Form {
+                Section(t("settings.recording.section.capture")) {
+                    screenshotHotkeyRow(
+                        title: t("settings.recording.hotkey"),
+                        slot: .screenRecord,
+                        current: settings.recordingHotkey,
+                        presets: HotkeyConfig.screenRecordPresets,
+                        defaultConfig: .defaultScreenRecord,
+                        error: viewModel.recordHotkeyError,
+                        banner: viewModel.recordHotkeyBanner
+                    ) { cfg in
+                        applyActionHotkey(cfg, slot: .screenRecord)
+                    }
+
+                    Picker(t("settings.recording.fps"), selection: $settings.recordingFPS) {
+                        Text("30 FPS").tag(30)
+                        Text("60 FPS").tag(60)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker(t("settings.recording.countdown"), selection: $settings.recordingCountdownSeconds) {
+                        Text(t("settings.screenshot.delay_off")).tag(0)
+                        Text("3s").tag(3)
+                        Text("5s").tag(5)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Toggle(t("settings.recording.system_audio"), isOn: $settings.recordingCaptureSystemAudio)
+                    Toggle(t("settings.recording.mic_audio"), isOn: $settings.recordingCaptureMicrophone)
+                    Toggle(t("settings.recording.hide_desktop_icons"), isOn: $settings.recordingHideDesktopIcons)
+                }
+
+                Section(t("settings.recording.section.studio")) {
+                    Toggle(t("rec.studio.auto_zoom"), isOn: $settings.recordingStudioSettings.autoZoomEnabled)
+
+                    HStack {
+                        Text(t("rec.studio.zoom_scale"))
+                        Slider(value: $settings.recordingStudioSettings.zoomScale, in: 1.2...2.8, step: 0.05)
+                        Text(String(format: "%.2fx", settings.recordingStudioSettings.zoomScale))
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 44, alignment: .trailing)
+                    }
+
+                    Toggle(t("rec.studio.cursor_smooth"), isOn: $settings.recordingStudioSettings.cursorSmoothingEnabled)
+
+                    if settings.recordingStudioSettings.cursorSmoothingEnabled {
+                        HStack {
+                            Text(t("rec.studio.smoothness"))
+                            Slider(value: $settings.recordingStudioSettings.cursorSmoothness, in: 0.1...1.0, step: 0.05)
+                            Text("\(Int((settings.recordingStudioSettings.cursorSmoothness * 100).rounded()))%")
+                                .font(.system(size: 11, design: .monospaced))
+                                .frame(width: 44, alignment: .trailing)
+                        }
+                    }
+
+                    HStack {
+                        Text(t("rec.studio.cursor_size"))
+                        Slider(value: $settings.recordingStudioSettings.cursorScale, in: 0.8...2.4, step: 0.1)
+                        Text(String(format: "%.1fx", settings.recordingStudioSettings.cursorScale))
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 44, alignment: .trailing)
+                    }
+
+                    Toggle(t("rec.studio.click_ripple"), isOn: $settings.recordingStudioSettings.clickRippleEnabled)
+                    Toggle(t("rec.studio.hide_idle_cursor"), isOn: $settings.recordingStudioSettings.autoHideIdleCursor)
+                    Toggle(t("rec.studio.keystroke_hud"), isOn: $settings.recordingStudioSettings.keystrokeHUDEnabled)
+
+                    Picker(t("settings.recording.default_aspect"), selection: $settings.recordingStudioSettings.aspectRatio) {
+                        ForEach(RecordingAspectRatio.allCases) { ratio in
+                            Text(ratio.label).tag(ratio)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 

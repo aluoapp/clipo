@@ -708,6 +708,7 @@ public enum ClipoURLCommand: Equatable, Sendable {
     case captureArea(delaySeconds: Int?)
     case captureWindow
     case captureScroll(horizontal: Bool)
+    case recordScreen(format: RecordingOutputFormat, delaySeconds: Int?)
     case openHistory
     case openSettings
     case toggleDesktopIcons
@@ -723,6 +724,7 @@ public enum ClipoURLCommand: Equatable, Sendable {
         let queryItems = components?.queryItems ?? []
         let delayParam = queryItems.first(where: { $0.name == "delay" })?.value.flatMap(Int.init).map { max(0, min(10, $0)) }
         let directionParam = queryItems.first(where: { $0.name == "direction" })?.value?.lowercased()
+        let formatParam = queryItems.first(where: { $0.name == "format" })?.value?.lowercased()
 
         switch action {
         case "capture-area", "area", "screenshot":
@@ -731,6 +733,8 @@ public enum ClipoURLCommand: Equatable, Sendable {
             return .captureWindow
         case "scroll", "capture-scroll", "scrolling":
             return .captureScroll(horizontal: directionParam == "horizontal" || directionParam == "h")
+        case "record", "record-screen", "screen-record":
+            return .recordScreen(format: formatParam == "gif" ? .gif : .mp4, delaySeconds: delayParam)
         case "ocr", "capture-ocr":
             return .captureOCR
         case "history", "open":

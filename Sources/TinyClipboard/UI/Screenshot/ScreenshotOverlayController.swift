@@ -8,6 +8,7 @@ import TinyClipboardCore
 public enum ScreenshotCaptureMode: Sendable {
     case area
     case scroll
+    case record
 }
 
 @MainActor
@@ -25,6 +26,7 @@ public final class ScreenshotOverlayController {
     public var onQRImage: ((CGImage) -> Void)?
     public var onSaveAnnotationProject: ((UUID, String, CGImage, [AnnotationItem]) -> Void)?
     public var onStartScrollCapture: ((CGRect) -> Void)?
+    public var onStartRecording: ((CGRect, RecordingOutputFormat) -> Void)?
     public var onCopyColorHex: ((String) -> Void)?
     public var onCaptureCleanWindow: ((CGWindowID) -> Void)?
     public var onCaptureMetaUpdated: ((String?, String?) -> Void)?
@@ -124,6 +126,10 @@ public final class ScreenshotOverlayController {
                 onStartScroll: { [weak self] appKitRect in
                     self?.cancel()
                     self?.onStartScrollCapture?(appKitRect)
+                },
+                onStartRecord: { [weak self] appKitRect, format in
+                    self?.cancel()
+                    self?.onStartRecording?(appKitRect, format)
                 },
                 onCopyColorHex: { [weak self] hex in
                     self?.cancel()
@@ -247,6 +253,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
     private let onQRImage: (CGImage) -> Void
     private let onSaveAnnotationProject: (UUID, String, CGImage, [AnnotationItem]) -> Void
     private let onStartScroll: (CGRect) -> Void
+    private let onStartRecord: (CGRect, RecordingOutputFormat) -> Void
     private let onCopyColorHex: (String) -> Void
     private let onCaptureCleanWindow: (CGWindowID, String?, String?) -> Void
     private let onMetaDetected: (String?, String?) -> Void
@@ -324,6 +331,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         onQRImage: @escaping (CGImage) -> Void,
         onSaveAnnotationProject: @escaping (UUID, String, CGImage, [AnnotationItem]) -> Void,
         onStartScroll: @escaping (CGRect) -> Void,
+        onStartRecord: @escaping (CGRect, RecordingOutputFormat) -> Void,
         onCopyColorHex: @escaping (String) -> Void,
         onCaptureCleanWindow: @escaping (CGWindowID, String?, String?) -> Void,
         onMetaDetected: @escaping (String?, String?) -> Void
@@ -343,6 +351,7 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         self.onQRImage = onQRImage
         self.onSaveAnnotationProject = onSaveAnnotationProject
         self.onStartScroll = onStartScroll
+        self.onStartRecord = onStartRecord
         self.onCopyColorHex = onCopyColorHex
         self.onCaptureCleanWindow = onCaptureCleanWindow
         self.onMetaDetected = onMetaDetected
@@ -397,6 +406,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         if let sel = selectionRect, !isCreatingSelection, activeResizeHandle == nil, !isMovingSelection {
             if mode == .scroll {
                 showScrollConfirmBar(for: sel)
+            } else if mode == .record {
+                showRecordConfirmBar(for: sel)
             } else {
                 showAnnotationToolbar(for: sel)
             }
@@ -505,7 +516,13 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         // 3. Draw hovered window outline before selection starts
         if selectionRect == nil, let hw = hoveredWindowRect {
             ctx.saveGState()
-            let strokeColor = mode == .scroll ? NSColor.systemOrange.cgColor : NSColor.controlAccentColor.cgColor
+            let strokeColor: CGColor = {
+                switch mode {
+                case .scroll: return NSColor.systemOrange.cgColor
+                case .record: return NSColor.systemRed.cgColor
+                case .area: return NSColor.controlAccentColor.cgColor
+                }
+            }()
             ctx.setStrokeColor(strokeColor)
             ctx.setLineWidth(2.5)
             ctx.stroke(hw.insetBy(dx: 1, dy: 1))
@@ -532,10 +549,16 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
             // Selection border
             ctx.saveGState()
-            let borderColor = mode == .scroll ? NSColor.systemOrange.cgColor : NSColor.controlAccentColor.cgColor
+            let borderColor: CGColor = {
+                switch mode {
+                case .scroll: return NSColor.systemOrange.cgColor
+                case .record: return NSColor.systemRed.cgColor
+                case .area: return NSColor.controlAccentColor.cgColor
+                }
+            }()
             ctx.setStrokeColor(borderColor)
-            ctx.setLineWidth(mode == .scroll ? 2.0 : 1.5)
-            if mode == .scroll {
+            ctx.setLineWidth((mode == .scroll || mode == .record) ? 2.0 : 1.5)
+            if mode == .scroll || mode == .record {
                 ctx.setLineDash(phase: 0, lengths: [6, 4])
             }
             ctx.stroke(sel)
@@ -549,9 +572,15 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
             // Dimensions badge
             let px = pixelRect(fromLocalTopLeft: sel)
-            let baseBadge = mode == .scroll
-                ? "\(Int(px.width)) × \(Int(px.height))  ·  \(L10n.string("shot.scroll.area_badge", language: settings.resolvedLanguage))"
-                : "\(Int(px.width)) × \(Int(px.height))"
+            let baseBadge: String
+            switch mode {
+            case .scroll:
+                baseBadge = "\(Int(px.width)) × \(Int(px.height))  ·  \(L10n.string("shot.scroll.area_badge", language: settings.resolvedLanguage))"
+            case .record:
+                baseBadge = "\(Int(px.width)) × \(Int(px.height))  ·  \(L10n.string("rec.area.badge", language: settings.resolvedLanguage))"
+            case .area:
+                baseBadge = "\(Int(px.width)) × \(Int(px.height))"
+            }
             let dimText = activeAspectLabel.map { "\(baseBadge)  ·  \($0)" } ?? baseBadge
             drawBadge(text: dimText, aboveOrInside: sel, in: ctx)
         }
@@ -565,7 +594,12 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
 
         // 6. Subtle instruction hint pill at top of screen before selection
         if selectionRect == nil {
-            let hintKey = mode == .scroll ? "shot.scroll.hint_select" : "shot.hint.select"
+            let hintKey: String
+            switch mode {
+            case .scroll: hintKey = "shot.scroll.hint_select"
+            case .record: hintKey = "rec.area.hint_select"
+            case .area: hintKey = "shot.hint.select"
+            }
             drawTopHint(L10n.string(hintKey, language: settings.resolvedLanguage), in: ctx)
         }
     }
@@ -576,7 +610,14 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             let hr = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
             ctx.setFillColor(CGColor(gray: 1, alpha: 1))
             ctx.fillEllipse(in: hr)
-            ctx.setStrokeColor(mode == .scroll ? NSColor.systemOrange.cgColor : NSColor.controlAccentColor.cgColor)
+            let handleColor: CGColor = {
+                switch mode {
+                case .scroll: return NSColor.systemOrange.cgColor
+                case .record: return NSColor.systemRed.cgColor
+                case .area: return NSColor.controlAccentColor.cgColor
+                }
+            }()
+            ctx.setStrokeColor(handleColor)
             ctx.setLineWidth(1.5)
             ctx.strokeEllipse(in: hr)
         }
@@ -946,6 +987,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             if let sel = selectionRect, sel.width >= 8, sel.height >= 8 {
                 if mode == .scroll {
                     showScrollConfirmBar(for: sel)
+                } else if mode == .record {
+                    showRecordConfirmBar(for: sel)
                 } else {
                     showAnnotationToolbar(for: sel)
                 }
@@ -961,6 +1004,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             if let sel = selectionRect {
                 if mode == .scroll {
                     showScrollConfirmBar(for: sel)
+                } else if mode == .record {
+                    showRecordConfirmBar(for: sel)
                 } else {
                     showAnnotationToolbar(for: sel)
                 }
@@ -974,6 +1019,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             if let sel = selectionRect {
                 if mode == .scroll {
                     showScrollConfirmBar(for: sel)
+                } else if mode == .record {
+                    showRecordConfirmBar(for: sel)
                 } else {
                     showAnnotationToolbar(for: sel)
                 }
@@ -1228,6 +1275,14 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 guard let self, let currentSel = self.selectionRect else { return }
                 self.onStartScroll(self.appKitGlobalRect(fromLocalTopLeft: currentSel))
             },
+            onStartRecordMP4: { [weak self] in
+                guard let self, let currentSel = self.selectionRect else { return }
+                self.onStartRecord(self.appKitGlobalRect(fromLocalTopLeft: currentSel), .mp4)
+            },
+            onStartRecordGIF: { [weak self] in
+                guard let self, let currentSel = self.selectionRect else { return }
+                self.onStartRecord(self.appKitGlobalRect(fromLocalTopLeft: currentSel), .gif)
+            },
             onOCR: { [weak self] in
                 self?.performOCR()
             },
@@ -1326,6 +1381,90 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
         host.layer?.contentsScale = window?.backingScaleFactor ?? snapshot.screen.backingScaleFactor
         let bw: CGFloat = 380
         let bh: CGFloat = 44
+        let tx = max(10, min(bounds.width - bw - 10, sel.midX - bw / 2))
+        var ty = sel.maxY + 10
+        if ty + bh > bounds.height - 10 {
+            ty = sel.minY >= bh + 12 ? sel.minY - bh - 10 : max(10, bounds.height - bh - 14)
+        }
+        host.frame = CGRect(x: tx, y: ty, width: bw, height: bh)
+        addSubview(host)
+        scrollConfirmHostView = host
+        window?.makeFirstResponder(self)
+    }
+
+    private func showRecordConfirmBar(for sel: CGRect) {
+        hideToolbarsTemporarily()
+        let lang = settings.resolvedLanguage
+        let cancelAction: () -> Void = { [weak self] in
+            self?.onCancel()
+        }
+        let startMP4Action: () -> Void = { [weak self] in
+            guard let self, let current = self.selectionRect else { return }
+            self.onStartRecord(self.appKitGlobalRect(fromLocalTopLeft: current), .mp4)
+        }
+        let startGIFAction: () -> Void = { [weak self] in
+            guard let self, let current = self.selectionRect else { return }
+            self.onStartRecord(self.appKitGlobalRect(fromLocalTopLeft: current), .gif)
+        }
+
+        let bar = HStack(spacing: 8) {
+            Image(systemName: "record.circle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.red)
+            Text(L10n.string("rec.area.ready", language: lang))
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.white)
+            Spacer().frame(width: 4)
+            Button(L10n.string("shot.action.cancel", language: lang), action: cancelAction)
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.75))
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.10)))
+
+            Button(action: startGIFAction) {
+                Text("GIF")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(0.16)))
+            }
+            .buttonStyle(.plain)
+
+            Button(action: startMP4Action) {
+                HStack(spacing: 4) {
+                    Image(systemName: "record.circle")
+                        .font(.system(size: 10.5))
+                    Text(L10n.string("rec.area.start", language: lang))
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .frame(height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.red.opacity(0.92)))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(red: 0.12, green: 0.13, blue: 0.15).opacity(0.94))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+
+        let host = FirstClickToolbarHostingView(rootView: AnyView(bar))
+        host.wantsLayer = true
+        host.layer?.contentsScale = window?.backingScaleFactor ?? snapshot.screen.backingScaleFactor
+        let fitted = host.fittingSize
+        let bw = max(360, fitted.width).rounded(.up)
+        let bh = max(44, fitted.height).rounded(.up)
         let tx = max(10, min(bounds.width - bw - 10, sel.midX - bw / 2))
         var ty = sel.maxY + 10
         if ty + bh > bounds.height - 10 {
@@ -1441,6 +1580,8 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
             if let sel = selectionRect {
                 if mode == .scroll {
                     onStartScroll(appKitGlobalRect(fromLocalTopLeft: sel))
+                } else if mode == .record {
+                    onStartRecord(appKitGlobalRect(fromLocalTopLeft: sel), .mp4)
                 } else {
                     performCopyDone()
                 }
@@ -1490,6 +1631,26 @@ private final class ScreenshotOverlayView: NSView, NSTextViewDelegate {
                 onModeChanged(mode == .scroll ? .area : .scroll)
             }
             return
+        }
+
+        // Press R (MP4) or G (GIF) without modifiers to immediately record selected area (or hovered window)!
+        if inlineTextView == nil && mods.isEmpty && (event.keyCode == 15 || ch == "r") {
+            if let sel = selectionRect {
+                let globalRect = appKitGlobalRect(fromLocalTopLeft: sel)
+                if globalRect.width >= 40 && globalRect.height >= 40 {
+                    onStartRecord(globalRect, .mp4)
+                    return
+                }
+            }
+        }
+        if inlineTextView == nil && mods.isEmpty && (event.keyCode == 5 || ch == "g") {
+            if let sel = selectionRect {
+                let globalRect = appKitGlobalRect(fromLocalTopLeft: sel)
+                if globalRect.width >= 40 && globalRect.height >= 40 {
+                    onStartRecord(globalRect, .gif)
+                    return
+                }
+            }
         }
 
         if selectionRect == nil && mods.isEmpty && (event.keyCode == 8 || ch == "c") && hasHoverPoint {

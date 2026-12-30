@@ -165,7 +165,7 @@ public final class OCRResultWindowController: NSObject, NSWindowDelegate {
         )
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 340),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
