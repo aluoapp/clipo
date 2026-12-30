@@ -141,7 +141,7 @@
 ## 下载与构建
 
 ### 直接下载
-前往 [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) 下载最新 **`Clipo-v*-arm64.dmg`**（或 `.zip`），拖入 `/Applications` 即可使用。
+前往 [**GitHub Releases**](https://github.com/aluoapp/clipo/releases/latest) 下载最新 **`Clipo-v*-arm64.dmg`**（或 `.zip`），拖入 `/Applications` 即可使用。
 
 ```bash
 # 如首次打开提示未公证开发者：
@@ -150,8 +150,8 @@ xattr -cr /Applications/Clipo.app
 
 ### 从源码构建（macOS 13+，仅需 Command Line Tools）
 ```bash
-git clone https://github.com/aluoapp/tiny-clipboard.git
-cd tiny-clipboard
+git clone https://github.com/aluoapp/clipo.git
+cd clipo
 
 # 运行全部 33 项单元测试与性能压测
 make test

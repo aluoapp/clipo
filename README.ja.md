@@ -81,8 +81,8 @@ Apple Silicon（`Release` ビルド、履歴 1,000 件）:
 ## ビルド・インストール
 
 ```bash
-git clone https://github.com/aluoapp/tiny-clipboard.git
-cd tiny-clipboard
+git clone https://github.com/aluoapp/clipo.git
+cd clipo
 
 # 33 件のユニットテストを実行
 make test
@@ -94,7 +94,7 @@ make install
 ./scripts/bundle.sh appstore release
 ```
 
-ビルド済み DMG/ZIP は [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) からダウンロードできます（初回起動時に警告が出る場合は `xattr -cr /Applications/Clipo.app`）。
+ビルド済み DMG/ZIP は [**GitHub Releases**](https://github.com/aluoapp/clipo/releases/latest) からダウンロードできます（初回起動時に警告が出る場合は `xattr -cr /Applications/Clipo.app`）。
 
 ## ライセンス
 

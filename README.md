@@ -141,7 +141,7 @@ Trigger Clipo from Raycast, Alfred, Shortcuts, BetterTouchTool, or Terminal:
 ## Build & Install
 
 ### Prebuilt Release
-Download the latest **`Clipo-v*-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest) and drag **Clipo.app** to `/Applications`.
+Download the latest **`Clipo-v*-arm64.dmg`** (or `.zip`) from [**GitHub Releases**](https://github.com/aluoapp/clipo/releases/latest) and drag **Clipo.app** to `/Applications`.
 
 ```bash
 # If macOS Gatekeeper warns on ad-hoc signed builds:
@@ -150,8 +150,8 @@ xattr -cr /Applications/Clipo.app
 
 ### Build from Source (macOS 13+, Command Line Tools only)
 ```bash
-git clone https://github.com/aluoapp/tiny-clipboard.git
-cd tiny-clipboard
+git clone https://github.com/aluoapp/clipo.git
+cd clipo
 
 # Run all 33 unit tests & performance benchmarks
 make test

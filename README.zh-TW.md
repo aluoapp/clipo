@@ -81,8 +81,8 @@
 ## 安裝與建置
 
 ```bash
-git clone https://github.com/aluoapp/tiny-clipboard.git
-cd tiny-clipboard
+git clone https://github.com/aluoapp/clipo.git
+cd clipo
 
 # 執行全部 33 項單元測試與基準壓測
 make test
@@ -94,7 +94,7 @@ make install
 ./scripts/bundle.sh appstore release
 ```
 
-如需直接下載安裝包，請前往 [**GitHub Releases**](https://github.com/aluoapp/tiny-clipboard/releases/latest)（首次開啟若提示未公證，執行 `xattr -cr /Applications/Clipo.app`）。
+如需直接下載安裝包，請前往 [**GitHub Releases**](https://github.com/aluoapp/clipo/releases/latest)（首次開啟若提示未公證，執行 `xattr -cr /Applications/Clipo.app`）。
 
 ## 授權條款
 
