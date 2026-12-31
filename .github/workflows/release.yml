@@ -55,11 +55,6 @@ jobs:
              xattr -cr /Applications/Clipo.app
              ```
           3. Press **`⌥ + V`** to open Clipo. To enable direct auto-paste on Enter, grant Accessibility permission once in **System Settings → Privacy & Security → Accessibility → Clipo**.
-
-          ### 中文安装说明
-          1. 下载 **`Clipo-v${RELEASE_VERSION}-arm64.dmg`**，双击打开后将 **Clipo.app** 拖入 **Applications（应用程序）**。
-          2. 开源免费版本为本地签名，首次打开如遇 macOS 提示“无法验证开发者”，右键点击 **Clipo.app → 打开**，或在终端执行一次 `xattr -cr /Applications/Clipo.app` 即可。
-          3. 默认按 **`⌥ + V`** 呼出；在 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **Clipo** 即可开启回车自动粘贴。
           EOF
 
           # Expand version placeholders
