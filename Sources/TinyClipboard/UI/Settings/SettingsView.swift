@@ -150,7 +150,7 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     Text("Clipo")
                         .font(.system(size: 14.5, weight: .semibold))
-                    Text("v1.4")
+                    Text("v1.5")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
