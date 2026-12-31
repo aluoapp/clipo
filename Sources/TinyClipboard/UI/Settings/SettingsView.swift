@@ -150,7 +150,7 @@ struct SettingsView: View {
                 HStack(spacing: 6) {
                     Text("Clipo")
                         .font(.system(size: 14.5, weight: .semibold))
-                    Text("v1.5")
+                    Text("v1.5.1")
                         .font(.system(size: 10.5, weight: .medium, design: .rounded))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
@@ -301,6 +301,13 @@ struct SettingsView: View {
                     Text("繁體中文").tag(AppLanguage.zhHant)
                     Text("日本語").tag(AppLanguage.ja)
                 }
+
+                Picker(t("settings.appearance.label"), selection: $settings.appearance) {
+                    Text(t("appearance.system")).tag(AppAppearance.system)
+                    Text(t("appearance.light")).tag(AppAppearance.light)
+                    Text(t("appearance.dark")).tag(AppAppearance.dark)
+                }
+                .pickerStyle(.segmented)
 
                 Toggle(t("settings.launch_at_login"), isOn: Binding(
                     get: { settings.launchAtLogin },

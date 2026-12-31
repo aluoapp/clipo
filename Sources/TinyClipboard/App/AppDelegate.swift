@@ -499,6 +499,17 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
         refreshLocalizedMenuTitles()
     }
 
+    private func applyAppearance(_ appearance: AppAppearance) {
+        switch appearance {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
     private func refreshLocalizedMenuTitles() {
         let lang = settings.resolvedLanguage
         openMenuItem?.title = L10n.format("menu.open", language: lang, settings.hotkey.displayString)
@@ -624,6 +635,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate 
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.refreshLocalizedMenuTitles()
+            }
+            .store(in: &cancellables)
+
+        settings.$appearance
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] appearance in
+                self?.applyAppearance(appearance)
             }
             .store(in: &cancellables)
 

@@ -16,6 +16,14 @@ public enum BuildChannel {
     }
 }
 
+public enum AppAppearance: String, CaseIterable, Codable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+}
+
 public enum PasteActionMode: String, CaseIterable, Codable, Identifiable, Sendable {
     case pasteDirectly
     case copyOnly
@@ -123,6 +131,7 @@ public final class AppSettings: ObservableObject {
 
     private enum Keys {
         static let language = "tc.language"
+        static let appearance = "tc.appearance"
         static let pasteActionMode = "tc.pasteActionMode"
         static let maxHistoryCount = "tc.maxHistoryCount"
         static let retentionDays = "tc.retentionDays"
@@ -212,6 +221,10 @@ public final class AppSettings: ObservableObject {
 
     @Published public var language: AppLanguage {
         didSet { defaults.set(language.rawValue, forKey: Keys.language) }
+    }
+
+    @Published public var appearance: AppAppearance {
+        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
 
     @Published public var pasteActionMode: PasteActionMode {
@@ -530,6 +543,13 @@ public final class AppSettings: ObservableObject {
             self.language = parsed
         } else {
             self.language = .system
+        }
+
+        if let rawAppearance = defaults.string(forKey: Keys.appearance),
+           let parsedAppearance = AppAppearance(rawValue: rawAppearance) {
+            self.appearance = parsedAppearance
+        } else {
+            self.appearance = .system
         }
 
         if BuildChannel.isAppStore {

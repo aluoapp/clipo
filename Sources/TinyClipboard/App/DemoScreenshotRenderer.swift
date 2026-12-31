@@ -38,9 +38,9 @@ enum DemoScreenshotRenderer {
 
             let items: [ClipboardItem] = [
                 ClipboardItem(
-                    contentHash: ContentHasher.sha256(string: "https://github.com/aluoapp/tiny-clipboard?utm_source=demo", prefix: "text"),
+                    contentHash: ContentHasher.sha256(string: "https://github.com/aluoapp/clipo?utm_source=demo", prefix: "text"),
                     type: .link,
-                    textContent: "https://github.com/aluoapp/tiny-clipboard?utm_source=demo",
+                    textContent: "https://github.com/aluoapp/clipo?utm_source=demo",
                     sourceApp: "Google Chrome",
                     sourceBundleID: "com.google.Chrome",
                     byteSize: 55,
